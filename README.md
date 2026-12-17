@@ -1,6 +1,7 @@
 # mcp-patchbay
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16485/badge)](https://www.bestpractices.dev/projects/16485)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/16485/baseline)](https://www.bestpractices.dev/projects/16485)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/distronode-corporation/mcp-patchbay/badge)](https://scorecard.dev/viewer/?uri=github.com/distronode-corporation/mcp-patchbay)
 [![npm](https://img.shields.io/npm/v/mcp-patchbay)](https://www.npmjs.com/package/mcp-patchbay)
 [![License: Apache-2.0](https://img.shields.io/github/license/distronode-corporation/mcp-patchbay)](LICENSE)
