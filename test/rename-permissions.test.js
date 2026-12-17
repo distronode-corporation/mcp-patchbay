@@ -181,6 +181,25 @@ test('CLI usage errors exit 64: an unknown flag, a second settings file, no sett
   assert.match(none.stderr, /^Usage: mcp-patchbay rename-permissions /);
 });
 
+test('CLI rejects --config without a path before reading or writing files', () => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  const original = '{}\n';
+  fs.writeFileSync(file, original);
+  const cfg = writeConfig(dir, { version: 2, servers: {} });
+  const env = { ...noConfig(), MCP_PATCHBAY_CONFIG: cfg };
+
+  for (const args of [[], ['--write'], ['']]) {
+    const r = spawnSync(process.execPath, [CLI, 'rename-permissions', file, '--config', ...args], { encoding: 'utf8', env });
+    assert.equal(r.status, 64, r.stderr);
+    assert.equal(r.stderr, 'rename-permissions: --config needs a value\n');
+    assert.equal(r.stdout, '');
+  }
+
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(cfg), path.basename(file)].sort());
+});
+
 test('CLI: an invalid config exits 78, and only the default one gets the --config hint', () => {
   const dir = tmpdir();
   const file = path.join(dir, 'settings.json');

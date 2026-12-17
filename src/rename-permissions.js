@@ -81,8 +81,15 @@ export async function runRenamePermissions(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--write') write = true;
-    else if (a === '--config') configPath = argv[++i];
-    else if (!a.startsWith('--') && !file) file = a;
+    else if (a === '--config') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        process.stderr.write('rename-permissions: --config needs a value\n');
+        return 64;
+      }
+      configPath = value;
+      i += 1;
+    } else if (!a.startsWith('--') && !file) file = a;
     else {
       process.stderr.write(`rename-permissions: unknown argument ${a}\n`);
       return 64;
