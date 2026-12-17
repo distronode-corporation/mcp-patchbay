@@ -525,6 +525,8 @@ mcp-patchbay --help | --version
     the config was read only with `--config`, so rules for prefixed servers were silently
     wrong. If no file exists at the default path, it prints a warning that prefixes are unknown
     and that names were mapped as they are. An invalid config exits 78.
+  - A supplied `--config` must be followed by a nonempty path that does not start with `--`.
+    Otherwise the command exits 64 before reading either file.
   - Rules are skipped if they match `mcp__claude-in-chrome__*`, `mcp__plugin_*`, `mcp__claude_ai_*`
     or `mcp__patchbay__*`, contain `(`, have an invalid server segment, or would be longer than 128.
   - It never removes or reorders rules, and adds no duplicates. It never adds a rule that
