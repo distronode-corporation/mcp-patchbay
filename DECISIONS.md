@@ -6,11 +6,14 @@ brief.
 
 ## Dependencies
 
-- **`@modelcontextprotocol/sdk` 1.32.2, `zod` 4.6.7 and `mcp-remote` 0.15.2, pinned exactly.**
+- **`@modelcontextprotocol/sdk`, `zod` and `mcp-remote`, pinned exactly** (1.32.2, 4.6.7 and
+  0.17.2 as of this writing; `package.json` is the record, and Dependabot moves them). The notes
+  on mcp-remote's internals below were read in 0.15.2.
   - The SDK declares the peer range `zod: "^3.25 || ^4.0"`. 4.6.7 was the registry's `latest` on
     the build date, so that is the pin.
-- **No devDependencies.** Tests use `node:test`. YAML in the workflows was checked with the
-  system Python, which is not a project dependency.
+- **Development: `oxlint`, `c8` and `fast-check`.** Tests use `node:test`; oxlint is the linter,
+  c8 holds the coverage floors in `.c8rc.json`, and fast-check generates the inputs for the
+  property tests (`test/properties.test.js`).
 
 ## Repository bootstrap
 
