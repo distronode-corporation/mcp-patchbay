@@ -38,12 +38,15 @@ test('writeAtomic never replaces the file with part of the content when the disk
   const target = path.join(dir, 'settings.json');
   fs.writeFileSync(target, '{"old":1}\n');
   const script = `import { writeAtomic } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'fsutil.js')).href)};
-    try { writeAtomic(process.argv[1], 'x'.repeat(5000), 0o600); console.log('written'); } catch (e) { console.log(e.code); }`;
+    try { writeAtomic(process.env.TARGET, 'x'.repeat(5000), 0o600); console.log('written'); } catch (e) { console.log(e.code); }`;
   // A file size limit acts like a disk with little room left: the first write stores what
-  // fits and says so with a short count, and only the next one fails. Coverage data is a
-  // file too, so the child writes none.
-  const { NODE_V8_COVERAGE: _, ...env } = process.env;
-  const r = spawnSync('sh', ['-c', 'trap "" XFSZ; ulimit -f 1; exec "$0" --input-type=module -e "$1" "$2"', process.execPath, script, target], { encoding: 'utf8', env });
+  // fits and says so with a short count, and only the next one fails. A coverage file would
+  // be cut off too, so the child writes none; an empty value, because Node hands its own
+  // NODE_V8_COVERAGE to a child whose env merely lacks it.
+  const r = spawnSync('sh', ['-c', 'trap "" XFSZ; ulimit -f 1; exec "$NODE" --input-type=module -e "$SCRIPT"'], {
+    encoding: 'utf8',
+    env: { ...process.env, NODE_V8_COVERAGE: '', NODE: process.execPath, SCRIPT: script, TARGET: target },
+  });
   assert.equal(r.stdout.trim(), 'EFBIG', r.stderr);
   assert.equal(fs.readFileSync(target, 'utf8'), '{"old":1}\n');
   assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
