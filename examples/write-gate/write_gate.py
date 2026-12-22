@@ -38,8 +38,8 @@ import tempfile
 from typing import Any, Iterable, Optional
 
 PATCHBAY_PREFIX = "mcp__patchbay__"
-# The patchbay's own tools have no server segment.
-PATCHBAY_OWN_TOOLS = {"servers", "enable", "disable", "restart", "info"}
+# The patchbay's own tools have no server segment (Patchbay.ownTools in src/server.js).
+PATCHBAY_OWN_TOOLS = {"servers", "enable", "enable_confirm", "disable", "restart", "info"}
 _SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 

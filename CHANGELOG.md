@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 
 - `rename-permissions` now reports a usage error when `--config` is not followed by a path,
   instead of falling back to the default config or treating another flag as a path.
+- `import` and `rename-permissions` no longer replace a complete file with a truncated one when
+  the disk has room for only part of it. The command now fails and the file stays as it was (#62).
+- The write-gate example knows the patchbay's own `enable_confirm` tool. It used to ask about
+  every call to it, saying that it could not parse the tool name (#60).
 
 ## 0.1.2 - 2026-11-18
 

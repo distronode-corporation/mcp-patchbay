@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ruleMatchesEnableConfirm, settingsFiles } from '../src/permissions.js';
 import { computeAdditions } from '../src/rename-permissions.js';
-import { CLI, fake, isAlive, startPatchbay, tmpdir, waitFor, writeConfig } from './helpers.js';
+import { CLI, fake, isAlive, ROOT, startPatchbay, tmpdir, waitFor, writeConfig } from './helpers.js';
 
 const OWN = ['servers', 'enable', 'disable', 'restart', 'info'];
 const OWN_HOST = ['servers', 'enable', 'enable_confirm', 'disable', 'restart', 'info'];
@@ -50,6 +50,12 @@ test('enable_confirm is listed only with confirmVia "host", with its annotations
     });
     assert.equal((await pb.state('example-ask')).state, 'off');
   }
+});
+
+test('the write-gate example knows every tool of the patchbay\'s own', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'examples', 'write-gate', 'write_gate.py'), 'utf8');
+  const set = /** @type {RegExpExecArray} */ (/^PATCHBAY_OWN_TOOLS = \{(.*)\}$/m.exec(source))[1];
+  assert.deepEqual([...set.matchAll(/"(\w+)"/g)].map((m) => m[1]).sort(), [...OWN_HOST].sort());
 });
 
 test('host mode: enable refuses a confirm server with the enable_confirm hint, and never elicits', async (t) => {

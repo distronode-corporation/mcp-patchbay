@@ -6,7 +6,9 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WINDOWS, tmpdir } from './helpers.js';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { IS_WINDOWS, ROOT, tmpdir } from './helpers.js';
 import { backup, stamp, writeAtomic } from '../src/fsutil.js';
 
 test('writeAtomic writes through a symlink and leaves the link in place', { skip: IS_WINDOWS && 'creating a symlink needs extra privileges on Windows' }, () => {
@@ -29,6 +31,22 @@ test('writeAtomic removes its temp file when the write fails', () => {
   fs.writeFileSync(path.join(target, 'x'), 'x'); // a non-empty directory cannot be renamed over
   assert.throws(() => writeAtomic(target, 'content', 0o600));
   assert.deepEqual(fs.readdirSync(dir), ['busy']);
+});
+
+test('writeAtomic never replaces the file with part of the content when the disk takes only part of it', { skip: IS_WINDOWS && 'needs a POSIX file size limit' }, () => {
+  const dir = tmpdir();
+  const target = path.join(dir, 'settings.json');
+  fs.writeFileSync(target, '{"old":1}\n');
+  const script = `import { writeAtomic } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'fsutil.js')).href)};
+    try { writeAtomic(process.argv[1], 'x'.repeat(5000), 0o600); console.log('written'); } catch (e) { console.log(e.code); }`;
+  // A file size limit acts like a disk with little room left: the first write stores what
+  // fits and says so with a short count, and only the next one fails. Coverage data is a
+  // file too, so the child writes none.
+  const { NODE_V8_COVERAGE: _, ...env } = process.env;
+  const r = spawnSync('sh', ['-c', 'trap "" XFSZ; ulimit -f 1; exec "$0" --input-type=module -e "$1" "$2"', process.execPath, script, target], { encoding: 'utf8', env });
+  assert.equal(r.stdout.trim(), 'EFBIG', r.stderr);
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"old":1}\n');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
 });
 
 test('backup never overwrites an earlier backup made in the same millisecond', (t) => {

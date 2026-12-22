@@ -32,7 +32,8 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(wg.normalize_tool_name("mcp__patchbay__under_score__do"), "mcp__under_score__do")
 
     def test_own_tools_kept(self):
-        self.assertEqual(wg.normalize_tool_name("mcp__patchbay__enable"), "mcp__patchbay__enable")
+        for own in ["servers", "enable", "enable_confirm", "disable", "restart", "info"]:
+            self.assertEqual(wg.normalize_tool_name(f"mcp__patchbay__{own}"), f"mcp__patchbay__{own}")
 
     def test_unparseable(self):
         for bad in ["mcp__patchbay__", "mcp__patchbay__nosplit", "mcp__patchbay____x", "mcp__patchbay__srv__", "mcp__patchbay__bad.seg__t"]:
@@ -76,6 +77,10 @@ class DecideTests(unittest.TestCase):
     def test_unparseable_patchbay_name_always_asks(self):
         out = wg.decide(self.event("mcp__patchbay__weird", {"title": "nothing relevant"}), CONFIG)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_enable_confirm_is_left_to_the_host_prompt(self):
+        self.assertIsNone(wg.decide(self.event("mcp__patchbay__enable_confirm", {"name": "example-remote"}), CONFIG))
+        self.assertIsNone(wg.decide(self.event("mcp__patchbay__enable_confirm", {"name": "example-remote"}), dict(CONFIG, tools=None)))
 
     def test_no_tool_filter_checks_everything(self):
         cfg = {"identities": ["prod-example"], "tools": None}
