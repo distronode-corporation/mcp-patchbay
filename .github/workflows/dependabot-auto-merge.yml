@@ -13,8 +13,8 @@ name: Dependabot auto-merge
 # holds every hosted server's credentials; majors, indirect-only lockfile updates, action
 # bumps; and every security update.
 #
-# package.json has no devDependencies today, so nothing qualifies yet and every
-# Dependabot pull request is left for a person. The rule is in place for the first one.
+# So a patch or minor update of the development tools in package.json (c8, fast-check,
+# oxlint) merges by itself once its checks pass and a person has approved it.
 #
 # dependabot.yml holds every version update back behind a 14-day cooldown, so nothing
 # here can merge a release that was yanked days after publication. The cooldown does not
