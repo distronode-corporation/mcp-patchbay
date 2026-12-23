@@ -89,7 +89,7 @@ if (env.FAKE_NOISE_AT_START === '1') {
 }
 
 if (env.FAKE_AUTH === '1') {
-  // Same shape as mcp-remote 0.15.2: log(`\nPlease authorize this client by visiting:\n${url}\n`)
+  // Same shape as mcp-remote: log(`\nPlease authorize this client by visiting:\n${url}\n`)
   // where log() prefixes "[pid] " and writes to stderr.
   const url = env.FAKE_AUTH_URL || 'https://auth.example.com/authorize?client_id=fake&state=abc123';
   process.stderr.write(`[${process.pid}] \nPlease authorize this client by visiting:\n${url}\n\n`);

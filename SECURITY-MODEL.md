@@ -162,7 +162,7 @@ Two specific mitigations:
   values as `MCP_PATCHBAY_HEADER_<n>` variables. Header values are kept **out of argv**, because
   argv is readable by other local users through `ps` or `/proc`. The environment of a process is
   readable only by the same user (and root).
-- **The url is visible in the process list.** mcp-remote 0.15.2 accepts the server url only as
+- **The url is visible in the process list.** mcp-remote accepts the server url only as
   a command-line argument, so the `url` of a remote entry *is* on argv. Any local user can read
   it with `ps`. If your endpoint carries its key in the url (`https://host/s/<token>/mcp` or
   `?key=…`), that key is exposed to the other users of the machine. Prefer an endpoint that
@@ -174,7 +174,7 @@ Two specific mitigations:
 
 ## OAuth tokens
 
-- **Where they live.** Remote servers sign in through mcp-remote 0.15.2. Its tokens are stored
+- **Where they live.** Remote servers sign in through mcp-remote. Its tokens are stored
   under `oauth.configDir` (default `~/.config/mcp-patchbay/oauth`), which the patchbay creates at
   mode 0700.
 - **The sign-in URL.** It is sent **unredacted** to the person, in a URL-mode elicitation, or in a
