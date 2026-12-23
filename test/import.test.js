@@ -175,6 +175,24 @@ test('import skips definitions it cannot convert or that fail validation, and ke
   assert.match(r.stdout, /^ {2}example-plain-http: not valid here: .*must use https/m);
 });
 
+test('import keeps the first of two servers whose names differ only in case, and says why it skipped the other', () => {
+  const dir = tmpdir();
+  const from = path.join(dir, 'claude.json');
+  const server = (n) => ({ command: 'node', args: [`${n}.js`] });
+  fs.writeFileSync(from, JSON.stringify({
+    mcpServers: { github: server('user'), other: server('other') },
+    projects: { [PROJECT]: { mcpServers: { GitHub: server('project'), last: server('last') } } },
+  }));
+  const out = path.join(dir, 'servers.json');
+  const r = runImport(['--from', from, '--project', PROJECT, '--out', out]);
+  assert.equal(r.status, 0, r.stderr);
+  const cfg = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.deepEqual(Object.keys(cfg.servers), ['github', 'other', 'last']);
+  assert.deepEqual(cfg.servers.github.args, ['user.js']);
+  assert.deepEqual(cfg.autostart.projects[PROJECT], ['github', 'other', 'last']);
+  assert.match(r.stdout, /Skipped 1:\n {2}GitHub: not valid here: .*already used by server "github".*ignoring case/);
+});
+
 test('import --project that imports nothing says the autostart list is empty', () => {
   const dir = tmpdir();
   const from = path.join(dir, 'claude.json');

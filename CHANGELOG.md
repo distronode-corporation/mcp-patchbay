@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 - A tool call whose answer is one line longer than 64 Mi characters now fails with an error that
   says so. The answer was discarded without a word, so the call never ended, and `disable` and
   `restart` refused the server while it waited (#61).
+- `import` no longer writes nothing when two Claude Code servers have names that differ only in
+  case: it keeps the first, and lists the other as skipped with the reason (#63).
 
 ## 0.1.2 - 2026-11-18
 
