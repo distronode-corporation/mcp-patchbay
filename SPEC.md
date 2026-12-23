@@ -342,7 +342,8 @@ becomes `?[redacted]`).
 - stdout is split on `\n`, and a trailing `\r` is dropped. A line is delivered only if
   `JSON.parse` succeeds **and** `JSONRPCMessageSchema.safeParse` succeeds; the **original** object
   is then passed on. Any other line goes to the "noise" ring buffer (20 lines, redacted, each cut
-  to 500 chars) and nothing else happens. A partial line longer than 64 MiB is discarded as noise.
+  to 500 chars) and nothing else happens. A line that grows past 64 Mi
+  characters is discarded; if it was the answer to a request, that request gets an error.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown.

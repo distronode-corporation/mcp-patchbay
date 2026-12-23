@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 
 - `rename-permissions` now reports a usage error when `--config` is not followed by a path,
   instead of falling back to the default config or treating another flag as a path.
+- A tool call whose answer is one line longer than 64 Mi characters now fails with an error that
+  says so. The answer was discarded without a word, so the call never ended, and `disable` and
+  `restart` refused the server while it waited (#61).
 
 ## 0.1.2 - 2026-11-18
 
