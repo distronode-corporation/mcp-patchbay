@@ -343,7 +343,8 @@ becomes `?[redacted]`).
   `JSON.parse` succeeds **and** `JSONRPCMessageSchema.safeParse` succeeds; the **original** object
   is then passed on. Any other line goes to the "noise" ring buffer (20 lines, redacted, each cut
   to 500 chars) and nothing else happens. A line that grows past 64 Mi
-  characters is discarded; if it was the answer to a request, that request gets an error.
+  characters without ending is discarded. If its start or its end shows which request it was the
+  answer to, that request gets an error; otherwise the buffer only notes the discarded line.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown.
@@ -493,7 +494,8 @@ mcp-patchbay --help | --version
     `command`) becomes a `command` entry with `args` and `env`. Other types are skipped.
   - It skips `claude.ai *`, `plugin:*`, `claude-in-chrome*` and names that are invalid here.
     **[resolved]** It also skips the patchbay itself: any `command` or arg that mentions
-    `mcp-patchbay`.
+    `mcp-patchbay`. A server whose name differs from an earlier one's only in case is skipped too,
+    and the first is kept.
   - Policy is `confirm` if the name is in `projects[<dir>].disabledMcpServers`, otherwise `allow`.
   - `autostart.projects[<dir>]` lists the imported names not disabled there. **[resolved]**
     `autostart.default` is `[]`, because the brief gives no rule for it.
