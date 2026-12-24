@@ -183,7 +183,7 @@ exits with code **78** and a message on stderr.
 | `description` | One line, at most 300 characters. The agent sees it in `servers` and in the patchbay's instructions. |
 | `policy` | `allow` (the agent may enable it), `confirm` (a person must approve each enable; the default), or `deny` (it can never be enabled). |
 | `command`, `args`, `env`, `cwd` | A stdio server. `cwd` must be absolute. The child gets `{...the patchbay's env, ...env}`, the same as Claude Code gives its own servers. |
-| `url`, `headers` | A remote server, launched through the bundled [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) 0.15.2. The URL must be `https`, except for `localhost` and `127.0.0.1`. Header names use `[A-Za-z0-9_-]`. `env` is also allowed and is passed to mcp-remote. |
+| `url`, `headers` | A remote server, launched through the bundled [`mcp-remote`](https://www.npmjs.com/package/mcp-remote). The URL must be `https`, except for `localhost` and `127.0.0.1`. Header names use `[A-Za-z0-9_-]`. `env` is also allowed and is passed to mcp-remote. |
 | `prefix` | A short alias used instead of the name in tool names. Names and prefixes must be unique, ignoring case. |
 | `timeoutMs` | The cap on one tool call, in milliseconds. `0` (the default) means no cap. |
 | `autostart.default` | Servers started at launch, with no confirmation. Not allowed for `deny` servers. |
@@ -377,7 +377,7 @@ The full threat model is in [SECURITY-MODEL.md](SECURITY-MODEL.md). In short:
     patchbay. Claude Code only sees the patchbay, which is a local stdio server. To re-authenticate
     a hosted server, `restart` it. To sign out, `disable` it and remove its files from
     `oauth.configDir/mcp-remote-v1/`.
-  - Sign-in detection depends on the exact stderr text of mcp-remote 0.15.2.
+  - Sign-in detection depends on the exact stderr text of the bundled mcp-remote.
 - **Windows** is untested by the author. The CI matrix covers it, and these limits are known:
   - Config permission checks are skipped.
   - Children are not detached. Trees are killed with `taskkill /T /F /PID`, which runs as a

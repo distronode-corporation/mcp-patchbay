@@ -157,7 +157,7 @@ function stringMap(v, at, keyRe, keyWhat) {
 }
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const HEADER_KEY = /^[A-Za-z0-9_-]+$/; // mcp-remote 0.15.2 parseHeaderLine
+const HEADER_KEY = /^[A-Za-z0-9_-]+$/; // mcp-remote's parseHeaderLine
 const SERVER_KEYS = ['description', 'policy', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'prefix', 'timeoutMs'];
 const POLICIES = ['allow', 'confirm', 'deny'];
 export const CONFIRM_VIA = ['elicitation', 'host'];

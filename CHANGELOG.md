@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
   the disk has room for only part of it. The command now fails and the file stays as it was (#62).
 - The write-gate example knows the patchbay's own `enable_confirm` tool. It used to ask about
   every call to it, saying that it could not parse the tool name (#60).
+- A tool call whose answer is one line longer than 64 Mi characters now fails with an error that
+  says so, when the line shows which call it answers. The call was left open, so it never ended,
+  and `disable` and `restart` refused the server while it waited (#61).
+- `import` no longer writes nothing when two Claude Code servers have names that differ only in
+  case: it keeps the first, and lists the other as skipped with the reason (#63).
 
 ## 0.1.2 - 2026-11-18
 

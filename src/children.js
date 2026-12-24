@@ -31,6 +31,16 @@ export const AUTH_MARKER = 'Please authorize this client by visiting:';
 const URL_RE = /https?:\/\/[^\s'"<>]+/;
 const MAX_LINE = 64 * 1024 * 1024;
 const NOISE_LINE_MAX = 500;
+/** How much of each end of a discarded line is kept, to find the request it answers. */
+const EDGE = 200;
+const VERSION_KEY = '"jsonrpc"\\s*:\\s*"2\\.0"';
+/** An answer that starts with its id, as the first or second key: `{"jsonrpc":"2.0","id":1,"result":`.
+ * Some servers send the number back as a string, and the SDK takes that too. */
+const ID_FIRST = new RegExp(`^\\s*\\{\\s*(?:${VERSION_KEY}\\s*,\\s*)?"id"\\s*:\\s*"?(\\d+)"?\\s*,\\s*(?:${VERSION_KEY}\\s*,\\s*)?"(?:result|error)"\\s*:`);
+/** An answer that starts with its result or error, so its id comes last, as the SDK writes it. */
+const RESULT_FIRST = new RegExp(`^\\s*\\{\\s*(?:${VERSION_KEY}\\s*,\\s*)?"(?:result|error)"\\s*:`);
+/** The last brace closes the message, so a plain number before it (or before jsonrpc) is the message's own. */
+const ID_LAST = new RegExp(`,\\s*"id"\\s*:\\s*"?(\\d+)"?\\s*(?:,\\s*${VERSION_KEY}\\s*)?\\}\\s*$`);
 const KILL_GRACE_MS = 2000;
 /** Largest delay setTimeout accepts; used as "no cap". */
 export const NO_CAP_MS = 2147483647;
@@ -120,6 +130,7 @@ export class ChildProcessTransport {
    */
   constructor(o) {
     this.o = o;
+    this.maxLine = o.maxLine ?? MAX_LINE;
     this.stderr = new RingBuffer(20);
     this.noise = new RingBuffer(20);
     /** @type {import('node:child_process').ChildProcess | null} */
@@ -131,6 +142,8 @@ export class ChildProcessTransport {
     this.exitInfo = null;
     this.outBuf = '';
     this.errBuf = '';
+    /** Both ends of the stdout line being discarded, until its newline comes. @type {{head: string, tail: string} | null} */
+    this.oversized = null;
     this.closed = false;
     /** @type {((m: any) => void) | undefined} */ this.onmessage = undefined;
     /** @type {((e: Error) => void) | undefined} */ this.onerror = undefined;
@@ -215,9 +228,10 @@ export class ChildProcessTransport {
 
   /** @param {string} chunk */
   #onStdout(chunk) {
-    this.outBuf += chunk;
-    if (this.outBuf.length > (this.o.maxLine ?? MAX_LINE) && !this.outBuf.includes('\n')) {
+    this.outBuf += this.oversized ? this.#discard(this.oversized, chunk) : chunk;
+    if (this.outBuf.length > this.maxLine && !this.outBuf.includes('\n')) {
       this.noise.push(`[discarded ${this.outBuf.length} bytes without a newline]`);
+      this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
       this.outBuf = '';
       return;
     }
@@ -233,15 +247,40 @@ export class ChildProcessTransport {
         msg = undefined;
       }
       if (msg !== undefined && JSONRPCMessageSchema.safeParse(msg).success) {
-        try {
-          this.onmessage?.(msg);
-        } catch (e) {
-          this.onerror?.(/** @type {Error} */ (e));
-        }
+        this.#deliver(msg);
       } else {
         this.noise.push(redact(line, this.o.secrets).slice(0, NOISE_LINE_MAX));
       }
     }
+  }
+
+  /** @param {any} msg */
+  #deliver(msg) {
+    try {
+      this.onmessage?.(msg);
+    } catch (e) {
+      this.onerror?.(/** @type {Error} */ (e));
+    }
+  }
+
+  /**
+   * Drops the rest of a line that is too long. At its end, a request the line was the answer to
+   * gets an error instead: without one its call would wait for ever.
+   * @param {{head: string, tail: string}} line
+   * @param {string} chunk
+   * @returns {string} what follows the line
+   */
+  #discard(line, chunk) {
+    const end = chunk.indexOf('\n');
+    line.tail = (line.tail + (end === -1 ? chunk : chunk.slice(0, end))).slice(-EDGE);
+    if (end === -1) return '';
+    this.oversized = null;
+    const id = ID_FIRST.exec(line.head) ?? (RESULT_FIRST.test(line.head) ? ID_LAST.exec(line.tail) : null);
+    if (id) {
+      const message = `the server sent an answer longer than ${this.maxLine} characters, which was discarded`;
+      this.#deliver({ jsonrpc: '2.0', id: Number(id[1]), error: { code: ErrorCode.InternalError, message } });
+    }
+    return chunk.slice(end + 1);
   }
 
   /** @param {string} chunk */

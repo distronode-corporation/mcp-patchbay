@@ -7,8 +7,8 @@ brief.
 ## Dependencies
 
 - **`@modelcontextprotocol/sdk`, `zod` and `mcp-remote`, pinned exactly** (1.32.2, 4.6.7 and
-  0.17.2 as of this writing; `package.json` is the record, and Dependabot moves them). The notes
-  on mcp-remote's internals below were read in 0.15.2.
+  0.17.4 as of this writing; `package.json` is the record, and Dependabot moves them). The notes
+  on mcp-remote's internals below were last read against 0.17.4.
   - The SDK declares the peer range `zod: "^3.25 || ^4.0"`. 4.6.7 was the registry's `latest` on
     the build date, so that is the pin.
 - **Development: `oxlint`, `c8` and `fast-check`.** Tests use `node:test`; oxlint is the linter,
@@ -28,7 +28,11 @@ brief.
 
 ## What reading the sources changed
 
-### mcp-remote 0.15.2 (`node_modules/mcp-remote/dist/chunk-UZ6Y4QJH.js`)
+### mcp-remote 0.17.4 (`node_modules/mcp-remote/dist/`)
+
+This heading is the one place that says which version these notes, and what SPEC.md, README.md and
+SECURITY-MODEL.md say about mcp-remote, were read in. Most of the code is in `chunk-*.js`, whose
+name changes with each release.
 
 - **The URL is on the line after the auth marker.**
   - `redirectToAuthorization()` logs
@@ -36,6 +40,7 @@ brief.
   - `log()` writes `[<pid>] …` to stderr through `console.error`.
   - So the URL is on the line *after* the marker. The detector accepts a URL on the marker line,
     or on any of the next three non-empty lines.
+  - It logs no URL when another mcp-remote is already signing in to the same server.
 - **The flags match the brief.** `--auth-timeout <seconds>` (a positive integer, or a warning and
   the 30 s default) and `--header Name:Value` both exist.
   - Header names must match `^[A-Za-z0-9_-]+$` (`parseHeaderLine`). The config validator enforces

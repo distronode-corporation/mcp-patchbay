@@ -96,6 +96,47 @@ test('stdout: blank lines are skipped, a long line with its newline is kept as n
   assert.match(noise[1], /^\[discarded (300|600) bytes without a newline\]$/);
 });
 
+test('stdout: an answer over the limit becomes an error for its request, wherever its id is', async () => {
+  const big = 'x'.repeat(300);
+  const inner = '\\"id\\":77}';
+  const lines = [
+    // The TypeScript SDK's order, other servers' order, an error, and the id before jsonrpc.
+    `{"result":{"text":"${big}"},"jsonrpc":"2.0","id":1}`,
+    `{"jsonrpc":"2.0","id":2,"result":{"text":"${big}"}}`,
+    `{ "error" : {"code":-1,"message":"${big}"}, "id" : 3, "jsonrpc" : "2.0" }\r`,
+    // Ids sent back as strings, which the SDK takes as numbers.
+    `{"jsonrpc":"2.0","id":"7","result":{"text":"${big}"}}`,
+    `{"result":{"text":"${big}"},"jsonrpc":"2.0","id":"8"}`,
+    // An id inside the result or inside a text is not the answer's own.
+    `{"jsonrpc":"2.0","result":{"text":"${big}","id":77}}`,
+    `{"jsonrpc":"2.0","result":"${big}${inner}"}`,
+    // Not answers: a request of the server's own, a notification, and plain output.
+    `{"method":"m","params":{"text":"${big}"},"jsonrpc":"2.0","id":4}`,
+    `{"jsonrpc":"2.0","id":5,"method":"m","params":{"text":"${big}"}}`,
+    `{"jsonrpc":"2.0","method":"m","params":{"text":"${big}"}}`,
+    `${big},"id":6}`,
+    // The line after a discarded one is read as usual.
+    '{"jsonrpc":"2.0","id":9,"result":{}}',
+  ];
+  // Each line in pieces, the newline together with the start of the next line.
+  const code = [
+    'const w = (s) => new Promise((r) => process.stdout.write(s, () => setTimeout(r, 30)));',
+    `const all = ${JSON.stringify(lines)}.join("\\n") + "\\n";`,
+    '(async () => { for (let i = 0; i < all.length; i += 90) await w(all.slice(i, i + 90)); })();',
+  ].join('\n');
+  const t = nodeTransport(code, { maxLine: 100 });
+  const seen = [];
+  t.onmessage = (m) => seen.push(m);
+  await t.start();
+  await until(() => t.closed);
+  const error = { code: -32603, message: 'the server sent an answer longer than 100 characters, which was discarded' };
+  assert.deepEqual(seen, [
+    ...[1, 2, 3, 7, 8].map((id) => ({ jsonrpc: '2.0', id, error })),
+    { jsonrpc: '2.0', id: 9, result: {} },
+  ]);
+  assert.equal(t.noise.lines(20).length, 11, 'one note for each discarded line, and nothing of what followed it');
+});
+
 test('a message handler that throws is reported through onerror and the transport goes on', async () => {
   const t = nodeTransport('process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one" }) + "\\n" + JSON.stringify({ jsonrpc: "2.0", method: "notifications/two" }) + "\\n")');
   const seen = [];

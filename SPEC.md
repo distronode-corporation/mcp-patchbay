@@ -5,7 +5,7 @@ from the original build brief, the difference is marked **[resolved]** and expla
 are recorded in more detail in `DECISIONS.md`.
 
 Versions this was checked against (in `node_modules`): `@modelcontextprotocol/sdk` 1.32.2,
-`zod` 4.6.7, `mcp-remote` 0.15.2.
+`zod` 4.6.7, `mcp-remote` 0.17.4.
 
 ## 1. Roles
 
@@ -78,7 +78,7 @@ Unknown keys are rejected at every level, with `unknown key "<k>" at <path>`.
 | `.args` | string[] | stdio only |
 | `.env` | `{[K]: string}` | K matches `^[A-Za-z_][A-Za-z0-9_]*$`; allowed for both kinds (for `url` it is passed to mcp-remote) |
 | `.cwd` | absolute path string | stdio only |
-| `.url` | string | `https:`, or `http:` only for the hosts `localhost` and `127.0.0.1` (this is mcp-remote 0.15.2's own rule) |
+| `.url` | string | `https:`, or `http:` only for the hosts `localhost` and `127.0.0.1` (this is mcp-remote's own rule) |
 | `.headers` | `{[K]: string}` | url only; K matches `^[A-Za-z0-9_-]+$` (this is mcp-remote's `parseHeaderLine`); values contain no CR/LF |
 | `.prefix` | string | same rules as a server name |
 | `.timeoutMs` | integer `0..2147483647` | default 0 = no cap |
@@ -342,7 +342,10 @@ becomes `?[redacted]`).
 - stdout is split on `\n`, and a trailing `\r` is dropped. A line is delivered only if
   `JSON.parse` succeeds **and** `JSONRPCMessageSchema.safeParse` succeeds; the **original** object
   is then passed on. Any other line goes to the "noise" ring buffer (20 lines, redacted, each cut
-  to 500 chars) and nothing else happens. A partial line longer than 64 MiB is discarded as noise.
+  to 500 chars) and nothing else happens. A line that grows past 64 Mi
+  characters without ending is discarded. If its start or its end shows which request it was the
+  answer to, that request gets an error once the line ends; otherwise the buffer only notes the
+  discarded line.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown.
@@ -351,20 +354,20 @@ becomes `?[redacted]`).
 ### 7.2 Remote (`url`) children
 
 - Command: `process.execPath <mcp-remote bin>`. The bin is resolved without `npx`: the patchbay
-  calls `require.resolve("mcp-remote/package.json")`, reads `bin["mcp-remote"]` from it (in 0.15.2
-  that is `dist/proxy.js`), and joins the two. The package has no `exports` map, so that
+  calls `require.resolve("mcp-remote/package.json")`, reads `bin["mcp-remote"]` from it (that
+  is `dist/proxy.js`), and joins the two. The package has no `exports` map, so that
   resolution is allowed. **[resolved]**
   Setting the env `MCP_PATCHBAY_MCP_REMOTE_BIN` replaces that path; this exists for the test
   suite, which uses a fake mcp-remote.
 - Args: `<url> --auth-timeout <authTimeoutSeconds>`, then for each header, in config order:
   `--header <K>:${MCP_PATCHBAY_HEADER_<i>}`. The value goes into the child's env
-  as `MCP_PATCHBAY_HEADER_<i>`. **[resolved]** mcp-remote 0.15.2 expands `${VAR}` in header values
-  from its own env (`substituteEnvVars`, `chunk-UZ6Y4QJH.js`). Passing values this way keeps
+  as `MCP_PATCHBAY_HEADER_<i>`. **[resolved]** mcp-remote expands `${VAR}` in header values
+  from its own env (`substituteEnvVars`). Passing values this way keeps
   secrets out of argv, where other local users could read them through `ps` or
   `/proc/*/cmdline`. Values that already contain `${` (the user's own placeholders) are passed
   literally, because mcp-remote expands only one level.
 - **The url itself is on argv**, so other local users can read it through `ps` or
-  `/proc/<pid>/cmdline`. mcp-remote 0.15.2 takes the server url only as its first positional
+  `/proc/<pid>/cmdline`. mcp-remote takes the server url only as its first positional
   argument (`parseCommandLineArgs`: `serverUrl = args[0]`), and does not expand `${VAR}` in it,
   so there is no way to pass it through the environment or a file. A url that embeds a key is
   therefore visible in the process list. Put the key in a header instead when the endpoint allows
@@ -400,8 +403,7 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
 
 ## 8. Sign-in (mcp-remote auth line)
 
-The text was verified in `node_modules/mcp-remote/dist/chunk-UZ6Y4QJH.js`, in
-`redirectToAuthorization`:
+The text was verified in the pinned mcp-remote, in `redirectToAuthorization`:
 
 ```js
 log(`\nPlease authorize this client by visiting:\n${authorizationUrl.toString()}\n`);
@@ -440,8 +442,8 @@ When a URL is found during start:
    throughout.
 
 If the line appears while the server is already `on` (mcp-remote re-auth during a session), no
-elicitation is sent. The patchbay logs a warning (without the URL), and mcp-remote still tries to
-open a browser itself. `restart` signs in again through the normal flow.
+elicitation is sent. The patchbay logs a warning (without the URL), and mcp-remote usually opens a
+browser itself (not after three unanswered sign-ins, or right after another one). `restart` signs in again through the normal flow.
 
 ## 9. Lifecycle
 
@@ -493,7 +495,8 @@ mcp-patchbay --help | --version
     `command`) becomes a `command` entry with `args` and `env`. Other types are skipped.
   - It skips `claude.ai *`, `plugin:*`, `claude-in-chrome*` and names that are invalid here.
     **[resolved]** It also skips the patchbay itself: any `command` or arg that mentions
-    `mcp-patchbay`.
+    `mcp-patchbay`. A server whose name differs from an earlier one's only in case is skipped too,
+    and the first is kept.
   - Policy is `confirm` if the name is in `projects[<dir>].disabledMcpServers`, otherwise `allow`.
   - `autostart.projects[<dir>]` lists the imported names not disabled there. **[resolved]**
     `autostart.default` is `[]`, because the brief gives no rule for it.

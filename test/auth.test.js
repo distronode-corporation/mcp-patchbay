@@ -176,7 +176,7 @@ test('a stdio command named mcp-remote (e.g. npx mcp-remote) still gets the sign
   assert.match(pb.elicitations[0].message, /^\[wrapped\] /);
 });
 
-test('real mcp-remote 0.15.2 bridges a local HTTP server, with headers expanded from env', { skip: POSIX_ONLY, timeout: 60000 }, async (t) => {
+test('the real mcp-remote bridges a local HTTP server, with headers expanded from env', { skip: POSIX_ONLY, timeout: 60000 }, async (t) => {
   const seenAuth = [];
   const server = http.createServer(async (req, res) => {
     if (req.headers.authorization) seenAuth.push(req.headers.authorization);

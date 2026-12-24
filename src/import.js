@@ -96,9 +96,10 @@ export function importClaudeConfig(o) {
     }
     const policy = disabled.includes(name) ? 'confirm' : 'allow';
     const ordered = { description: entry.description, policy, ...entry };
-    // Each entry must validate on its own, so one odd server cannot sink the whole import.
+    // Each entry must validate beside those already taken (two names can differ only in case), so
+    // one odd server cannot sink the whole import.
     try {
-      validateConfig({ version: 1, servers: { [name]: ordered } });
+      validateConfig({ version: 1, servers: { ...servers, [name]: ordered } });
     } catch (e) {
       skipped.push({ name, reason: `not valid here: ${/** @type {Error} */ (e).message}` });
       continue;
