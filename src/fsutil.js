@@ -45,7 +45,7 @@ export function writeAtomic(file, content, mode) {
   const fd = fs.openSync(tmp, 'wx', mode);
   try {
     try {
-      fs.writeSync(fd, content);
+      fs.writeFileSync(fd, content); // loops over short writes, unlike writeSync
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
