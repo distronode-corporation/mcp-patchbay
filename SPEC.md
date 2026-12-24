@@ -344,7 +344,8 @@ becomes `?[redacted]`).
   is then passed on. Any other line goes to the "noise" ring buffer (20 lines, redacted, each cut
   to 500 chars) and nothing else happens. A line that grows past 64 Mi
   characters without ending is discarded. If its start or its end shows which request it was the
-  answer to, that request gets an error; otherwise the buffer only notes the discarded line.
+  answer to, that request gets an error once the line ends; otherwise the buffer only notes the
+  discarded line.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown.
