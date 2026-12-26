@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-26
+
+This version holds fixes only. There is no new command or setting.
+
 ### Fixed
 
 - `rename-permissions` now reports a usage error when `--config` is not followed by a path,
@@ -19,6 +23,16 @@ All notable changes to this project are documented here. The format follows
   and `disable` and `restart` refused the server while it waited (#61).
 - `import` no longer writes nothing when two Claude Code servers have names that differ only in
   case: it keeps the first, and lists the other as skipped with the reason (#63).
+- A pidfile whose content is valid JSON but not a record no longer stops the clean-up of the
+  servers that an earlier run left behind (#37).
+
+### Changed
+
+- mcp-remote, which the package installs, is 0.17.4 (from 0.15.2).
+
+### New Contributors
+
+- @ImagineNotChetng made their first contribution in #54
 
 ## 0.1.2 - 2026-11-18
 

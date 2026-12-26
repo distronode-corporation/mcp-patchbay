@@ -10,11 +10,6 @@ propose a new one.
 
 ## Near term
 
-- **The next release.** What is merged under "Unreleased" in the CHANGELOG, the Claude Code
-  plugin and `glama.json` among it, goes out in the next version. It is also the first release
-  whose Claude Desktop bundle (`.mcpb`) carries a build provenance attestation, so the bundle can
-  be checked with `gh attestation verify` as the README's "Verify a release" describes; the
-  bundle attached to 0.1.1 has none. The plugin's pin then moves to that version.
 - **The plugin's tool names.** Installed as the Claude Code plugin, the patchbay's tools are
   named `mcp__plugin_patchbay_patchbay__<tool>`, but `rename-permissions`, `doctor` and the
   128-character check assume the shorter `mcp__patchbay__` prefix of a server added by hand
