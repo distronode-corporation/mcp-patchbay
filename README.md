@@ -11,9 +11,9 @@
 **One MCP server that hosts all your others, and lets the agent switch them on and off mid-session, with a person approving the risky ones.**
 
 ```sh
-claude mcp add --scope user patchbay -- npx -y mcp-patchbay@0.1.2
-npx -y mcp-patchbay@0.1.2 import --from ~/.claude.json --out ~/.config/mcp-patchbay/servers.json
-npx -y mcp-patchbay@0.1.2 doctor --all
+claude mcp add --scope user patchbay -- npx -y mcp-patchbay@0.2.0
+npx -y mcp-patchbay@0.2.0 import --from ~/.claude.json --out ~/.config/mcp-patchbay/servers.json
+npx -y mcp-patchbay@0.2.0 doctor --all
 ```
 
 Register it as `patchbay`, copy your user-level Claude Code servers into its config with
@@ -66,7 +66,7 @@ Contents: [Quick start](#quick-start) Â· [Config reference](#config-reference) Â
    the 128-character rule assume that name.
 
    ```sh
-   claude mcp add --scope user patchbay -- npx -y mcp-patchbay@0.1.2
+   claude mcp add --scope user patchbay -- npx -y mcp-patchbay@0.2.0
    ```
 
    That is all the first run needs. When `~/.config/mcp-patchbay/servers.json` does not exist,
@@ -102,7 +102,7 @@ Contents: [Quick start](#quick-start) Â· [Config reference](#config-reference) Â
    also start `confirm` servers like this one.
 
    ```sh
-   npx -y mcp-patchbay@0.1.2 doctor --all
+   npx -y mcp-patchbay@0.2.0 doctor --all
    ```
 
 4. The config is read once, at startup, so reconnect the patchbay (`/mcp`, then `patchbay`). In
@@ -118,7 +118,7 @@ for you, and a missing file anywhere else exits with code 78.
 ### Claude Code plugin
 
 [`plugins/claude-code`](plugins/claude-code) is a Claude Code plugin, `patchbay`, whose MCP
-server runs `npx -y mcp-patchbay@0.1.2`. Its tools are named
+server runs `npx -y mcp-patchbay@0.2.0`. Its tools are named
 `mcp__plugin_patchbay_patchbay__<tool>`, not `mcp__patchbay__<tool>`, so the naming contract,
 the 128-character rule, `doctor` and `rename-permissions` below assume the hand-registered
 server instead. The warning at the top applies with the plugin prefix too: never allow
@@ -436,9 +436,9 @@ same tarball, byte for byte, as the one on npm.
 
 ```sh
 git clone https://github.com/distronode-corporation/mcp-patchbay.git
-cd mcp-patchbay && git checkout v0.1.2
+cd mcp-patchbay && git checkout v0.2.0
 npm pack --ignore-scripts
-npm view mcp-patchbay@0.1.2 dist.shasum   # equals: sha1sum mcp-patchbay-0.1.2.tgz
+npm view mcp-patchbay@0.2.0 dist.shasum   # equals: sha1sum mcp-patchbay-0.2.0.tgz
 ```
 
 The Claude Desktop bundle (`.mcpb`) of releases after 0.1.1 carries a build provenance
@@ -449,7 +449,7 @@ gh attestation verify mcp-patchbay-<version>.mcpb --repo distronode-corporation/
   --signer-workflow distronode-corporation/mcp-patchbay/.github/workflows/release.yml
 ```
 
-From the first release after 0.1.2, the release also carries the attestation's Sigstore bundle,
+From 0.2.0 on, the release also carries the attestation's Sigstore bundle,
 `mcp-patchbay-<version>.mcpb.sigstore.json`; add `--bundle` with that file to check against it
 instead of fetching the attestation from GitHub.
 
