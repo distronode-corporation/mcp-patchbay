@@ -20,10 +20,11 @@ name: Release
 #
 # The npm job is OFF until the repository variable NPM_PUBLISH is 'true', which is set
 # only once the `mcp-patchbay` package on npm has a trusted publisher naming this
-# repository and this file, release.yml, with no environment. Renaming this file or
-# adding an environment breaks publishing until that entry is changed to match. While
-# NPM_PUBLISH is off, the npm job is skipped and so are the registry and release jobs, so a
-# tag never gets a registry entry or a GitHub Release that has no matching npm version.
+# repository, this file, release.yml, and the environment `npm-publish`, which that job
+# alone runs in. Renaming this file or the environment breaks publishing until that entry
+# is changed to match. While NPM_PUBLISH is off, the npm job is skipped and so are the
+# registry and release jobs, so a tag never gets a registry entry or a GitHub Release that
+# has no matching npm version.
 on:
   push:
     tags: ['v*']
@@ -178,6 +179,7 @@ jobs:
     needs: [guard, test, test-macos]
     if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-24.04
+    environment: npm-publish
     timeout-minutes: 10
     permissions:
       # The checkout.
