@@ -22,6 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
+  # Linux and Windows. macOS is in `test-macos` below, with the same steps.
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -29,9 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        node: [22, 24]
-    steps:
+        os: [ubuntu-24.04, windows-2025]
+        node: &node-versions [22, 24]
+    steps: &test-steps
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
@@ -88,12 +89,25 @@ jobs:
       - name: write-gate example tests
         run: python -m unittest discover -s examples/write-gate -v
 
+  # The macOS jobs run one after another. One that fails or gets no runner does not stop the next.
+  test-macos:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [macos-15]
+        node: *node-versions
+    steps: *test-steps
+
   # Coverage of src/ across every test leg: each leg's V8 coverage, put together and checked
   # by c8 against the floors in .c8rc.json. Every leg is named, and a leg that uploaded nothing
   # fails the merge, so partial data can never pass.
   coverage:
     name: coverage (all systems)
-    needs: test
+    needs: [test, test-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -155,7 +169,7 @@ jobs:
           retention-days: 7
 
   # Unpacks the bundle and starts it the way its manifest says, with an empty home directory,
-  # on each platform Claude Desktop runs on (plus Linux). bundle/smoke.mjs talks to it over
+  # on each platform Claude Desktop runs on (plus Linux; macOS is in the job below). bundle/smoke.mjs talks to it over
   # stdio and checks the zero-config first run: the tools, no servers, the starter config.
   # Node 22 is the oldest the package supports.
   bundle-smoke:
@@ -168,8 +182,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
-    steps:
+        os: [windows-2025, ubuntu-24.04]
+    steps: &smoke-steps
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
@@ -197,6 +211,20 @@ jobs:
       - name: Start it as the manifest says
         shell: bash
         run: node bundle/smoke.mjs "$RUNNER_TEMP/unpacked"
+
+  # The same on macOS, after the macOS test jobs, whatever they said.
+  bundle-smoke-macos:
+    name: bundle smoke (${{ matrix.os }})
+    needs: [bundle, test-macos]
+    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        os: [macos-15]
+    steps: *smoke-steps
 
   # server.json, checked by the MCP Registry's own publisher CLI (schema and semantic rules).
   # The binary is the upstream release checked against a pinned SHA-256, as in audit.yml. A

@@ -82,6 +82,7 @@ jobs:
 
   # The test matrix of ci.yml, repeated here so a release is tested at exactly the tagged
   # commit. Keep the two in step. No npm cache: a release is never built from a cache.
+  # macOS is in `test-macos` below, with the same steps.
   test:
     needs: guard
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
@@ -92,9 +93,9 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        node: [22, 24]
-    steps:
+        os: [ubuntu-24.04, windows-2025]
+        node: &node-versions [22, 24]
+    steps: &test-steps
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
@@ -114,13 +115,30 @@ jobs:
       - name: write-gate example tests
         run: python -m unittest discover -s examples/write-gate -v
 
+  # The macOS jobs run one after another. One that gets no runner does not stop the next, so a
+  # re-run of the failed jobs repeats only that one. Every job below still needs all of them.
+  test-macos:
+    needs: guard
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [macos-15]
+        node: *node-versions
+    steps: *test-steps
+
   # The Claude Desktop extension bundle, built at the tagged commit with the pinned MCPB CLI
   # (bundle/build.mjs: `mcpb validate`, then `mcpb pack`), started once as its manifest says
   # (bundle/smoke.mjs), and handed to the release job. ci.yml smoke-tests it on macOS and
   # Windows too.
   bundle:
     name: bundle (.mcpb)
-    needs: [guard, test]
+    needs: [guard, test, test-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -157,7 +175,7 @@ jobs:
   # (npm 11.5.1 or later) and adds the provenance attestation itself. No NPM_TOKEN.
   npm:
     name: npm publish
-    needs: [guard, test]
+    needs: [guard, test, test-macos]
     if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
