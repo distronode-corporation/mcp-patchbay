@@ -13,7 +13,7 @@
         "url": "https://github.com/distronode-corporation/mcp-patchbay.git",
         "path": "plugins/claude-code",
         "ref": "main",
-        "sha": "cf00b10a9518b9a8f5a37c9fb035955ada48a386"
+        "sha": "b68dd4b8d0b2862835739a01fb6d4392f49a7b3a"
       },
       "description": "Hosts your MCP servers and lets Claude switch them on and off mid-session, with a person approving risky ones."
     }
