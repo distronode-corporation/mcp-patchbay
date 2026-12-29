@@ -449,17 +449,24 @@ browser itself (not after three unanswered sign-ins, or right after another one)
 
 - **Pidfiles**: one per child, in the directory `${XDG_RUNTIME_DIR || os.tmpdir()}/mcp-patchbay-<uid>/`.
   `<uid>` is `process.getuid()`, or the sanitised user name on Windows. The directory is created
-  at 0700. If it exists but is not a directory owned by us, pidfiles are disabled with a warning
-  (protection against symlinks in a shared tmp). The file is `<ownerPid>-<childPid>.json` and
+  at 0700 on POSIX. On Windows its DACL is protected and replaced with one inheritable
+  full-control entry for the current user's SID. Its Windows ancestor ACLs must not let an
+  untrusted SID replace child directories, and no path component may be a reparse point. On every
+  system, if the leaf is not a directory owned by us, pidfiles are disabled with a warning
+  (protection against substitution in a shared runtime directory). When an owned Windows directory
+  had not already been private, its old records are discarded as untrusted while the DACL is
+  hardened. The file is created exclusively as `<ownerPid>-<childPid>.json`; those two
+  filename fields must exactly equal the numeric JSON fields. It
   contains `{v:2, owner, pid, cmd: sha256(command line as the OS reports it), start?, created}`.
-  `start` is the process start time (Linux, field 22 of `/proc/<pid>/stat`). No args are stored,
-  only their hash. A pidfile is removed only once the child's exit has been observed (by the
-  patchbay, by the shutdown helper, or by a later reaper).
+  `start` is the process start time (Linux field 22 of `/proc/<pid>/stat`, or Windows CIM creation
+  time). No args are stored, only their hash. A pidfile is removed only once the child's exit has
+  been observed (by the patchbay, by the shutdown helper, or by a later reaper).
 - **Reaping** at startup: for each pidfile whose owner pid is not alive, if the child pid is alive
-  **and** the hash of its current command line equals `cmd` **and** (Linux) its start time equals
-  `start` **and** (POSIX) it still leads its own process group, the patchbay kills the tree (POSIX
-  `kill(-pid, SIGTERM)` and never the bare pid, Windows `taskkill /T /F /PID`). On Linux a
-  pidfile without `start` (from 0.1.0) is not trusted. The process group is read from
+  **and** the hash of its current command line equals `cmd` **and** (Linux and Windows) its start
+  time equals `start` **and** (POSIX) it still leads its own process group, the patchbay kills the
+  tree (POSIX `kill(-pid, SIGTERM)` and never the bare pid, Windows `taskkill /T /F /PID`). On
+  Linux or Windows a pidfile without `start` is not trusted. Windows revalidates the directory's
+  owner, DACL and non-reparse status immediately before each kill. The process group is read from
   `/proc/<pid>/stat` on Linux and from `ps -o pgid=` elsewhere. If after 1 s the same process is still
   there, it sends SIGKILL to the group, and then removes the pidfile. Otherwise the pidfile is
   removed at once. Pidfiles of live owners are left alone (another session is running). Command lines are read from

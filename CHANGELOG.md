@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- Windows startup no longer trusts a pidfile directory pre-created by another local user or a
+  forged record that only matches an observable command line. The directory gets a protected
+  current-user-only DACL (discarding records from a formerly permissive directory), unsafe
+  ancestor ACLs and reparse points disable pidfiles, records bind their filename fields and process
+  creation time, and reaping is disabled if directory integrity cannot be revalidated before
+  `taskkill`.
+
 ## 0.2.0 - 2026-12-26
 
 This version holds fixes only. There is no new command or setting.

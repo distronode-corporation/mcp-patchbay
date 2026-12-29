@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createLogger } from '../src/log.js';
 import {
   commandLineOf,
@@ -26,7 +26,7 @@ import {
   processStartTime,
   procStat,
 } from '../src/process.js';
-import { IS_WINDOWS, POSIX_ONLY, tmpdir } from './helpers.js';
+import { IS_WINDOWS, POSIX_ONLY, tmpdir, WINDOWS_ONLY } from './helpers.js';
 
 /** A valid pid that no system hands out. */
 const GONE = 2147483646;
@@ -125,15 +125,17 @@ test('a pidfile directory that is a file disables pidfiles, with a warning', () 
   assert.deepEqual(fs.readFileSync(file, 'utf8'), '', 'nothing was written');
 });
 
-test('a pidfile directory that is a symlink, or owned by someone else, is refused', { skip: POSIX_ONLY }, (t) => {
+test('a pidfile directory that is a symlink or junction is refused', () => {
   const real = path.join(tmpdir(), 'real');
   fs.mkdirSync(real, { mode: 0o700 });
   const link = path.join(tmpdir(), 'link');
-  fs.symlinkSync(real, link);
+  fs.symlinkSync(real, link, IS_WINDOWS ? 'junction' : undefined);
   const linked = pidFiles(link);
   assert.equal(linked.pf.enabled, false);
   assert.match(linked.warnings.join(''), /\(not a directory\)/);
+});
 
+test('a pidfile directory owned by someone else is refused', { skip: POSIX_ONLY }, (t) => {
   const dir = path.join(tmpdir(), 'theirs');
   const lstat = fs.lstatSync;
   const other = /** @type {number} */ (process.getuid?.()) + 1;
@@ -152,12 +154,80 @@ test('an existing pidfile directory open to others is narrowed to 0700', { skip:
   assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 });
 
+test('a Windows pidfile directory has a protected current-user-only DACL', { skip: WINDOWS_ONLY }, () => {
+  const dir = path.join(tmpdir(), 'wide-windows-pids');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, `${GONE}-4.json`), JSON.stringify({ owner: GONE, pid: 4, cmd: 'forged' }));
+  const widen = String.raw`
+$acl = Get-Acl -LiteralPath $env:MCP_PATCHBAY_TEST_PID_DIRECTORY
+$everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+$rule = [Security.AccessControl.FileSystemAccessRule]::new($everyone, [Security.AccessControl.FileSystemRights]::FullControl, $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $env:MCP_PATCHBAY_TEST_PID_DIRECTORY -AclObject $acl
+`;
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', widen], {
+    env: { ...process.env, MCP_PATCHBAY_TEST_PID_DIRECTORY: dir }, windowsHide: true,
+  });
+  const { pf } = pidFiles(dir);
+  assert.equal(pf.enabled, true);
+  assert.deepEqual(fs.readdirSync(dir), [], 'records from the formerly permissive directory are discarded');
+  const script = String.raw`
+$acl = Get-Acl -LiteralPath $env:MCP_PATCHBAY_TEST_PID_DIRECTORY
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+[pscustomobject]@{
+  owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  me = $me.Value
+  protected = $acl.AreAccessRulesProtected
+  rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value })
+} | ConvertTo-Json -Compress
+`;
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', env: { ...process.env, MCP_PATCHBAY_TEST_PID_DIRECTORY: dir }, windowsHide: true,
+  });
+  const acl = JSON.parse(out);
+  assert.equal(acl.owner, acl.me);
+  assert.equal(acl.protected, true);
+  assert.deepEqual(acl.rules, [acl.me]);
+});
+
+test('a Windows pidfile directory under a replaceable parent is refused', { skip: WINDOWS_ONLY }, () => {
+  const parent = path.join(tmpdir(), 'replaceable');
+  const dir = path.join(parent, 'pids');
+  fs.mkdirSync(dir, { recursive: true });
+  const script = String.raw`
+$acl = Get-Acl -LiteralPath $env:MCP_PATCHBAY_TEST_PID_PARENT
+$everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$rule = [Security.AccessControl.FileSystemAccessRule]::new($everyone, [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles, [Security.AccessControl.AccessControlType]::Allow)
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $env:MCP_PATCHBAY_TEST_PID_PARENT -AclObject $acl
+`;
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, MCP_PATCHBAY_TEST_PID_PARENT: parent }, windowsHide: true,
+  });
+  const { pf, warnings } = pidFiles(dir);
+  assert.equal(pf.enabled, false);
+  assert.match(warnings.join(''), /pidfiles disabled/);
+});
+
 test('no pidfile is written for a process that is gone before its command line is read', async () => {
   const { pf, dir } = pidFiles();
   pf.record(GONE);
   await until(() => pf.pending.size === 0);
   assert.deepEqual(fs.readdirSync(dir), []);
   assert.equal(pf.mine.size, 0);
+});
+
+test('recording a child never overwrites a pre-existing pidfile', async (t) => {
+  const { pf } = pidFiles();
+  const child = sleeper(t);
+  await new Promise((resolve) => child.once('spawn', resolve));
+  const file = pf.file(child.pid);
+  fs.writeFileSync(file, 'pre-existing');
+  pf.record(child.pid);
+  await until(() => !pf.pending.has(child.pid));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'pre-existing');
+  assert.equal(pf.mine.has(file), false);
 });
 
 test('a pidfile that cannot be written, or removed, is a warning or nothing, never a throw', { skip: POSIX_ONLY || ROOT_IGNORES_MODES }, async (t) => {
@@ -256,6 +326,42 @@ test('a kill list too long for one argument is left to the next start\'s reaper'
   // Pids no system hands out: if the helper did start, it would signal nothing.
   const items = Array.from({ length: 40000 }, () => ({ pid: GONE, start: '1', file: '/nonexistent/pidfile.json' }));
   assert.doesNotThrow(() => killGroupsLater(items));
+});
+
+test('the Windows reaper requires filename and creation-time identity but reaps a matching child', { skip: WINDOWS_ONLY }, async (t) => {
+  const { pf, dir } = pidFiles();
+  const matching = sleeper(t);
+  const protectedChild = sleeper(t);
+  await Promise.all([
+    new Promise((resolve) => matching.once('spawn', resolve)),
+    new Promise((resolve) => protectedChild.once('spawn', resolve)),
+  ]);
+  pf.record(matching.pid);
+  await until(() => pf.mine.has(pf.file(matching.pid)));
+  const matchingFile = pf.file(matching.pid);
+  const matchingRecord = JSON.parse(fs.readFileSync(matchingFile, 'utf8'));
+  assert.match(matchingRecord.start, /^\d+$/);
+  fs.rmSync(matchingFile);
+  const staleFile = path.join(dir, `${GONE}-${matching.pid}.json`);
+  fs.writeFileSync(staleFile, JSON.stringify({ ...matchingRecord, owner: GONE }));
+
+  await until(() => commandLineOf(protectedChild.pid));
+  const protectedStart = /** @type {string} */ (processStartTime(protectedChild.pid));
+  const protectedRecord = {
+    v: 2,
+    owner: GONE,
+    pid: protectedChild.pid,
+    cmd: hashCommandLine(/** @type {string} */ (commandLineOf(protectedChild.pid))),
+    start: protectedStart,
+    created: new Date().toISOString(),
+  };
+  fs.writeFileSync(path.join(dir, `${GONE}-${protectedChild.pid + 1}.json`), JSON.stringify(protectedRecord));
+  fs.writeFileSync(path.join(dir, `${GONE}-${protectedChild.pid}.json`), JSON.stringify({ ...protectedRecord, start: String(BigInt(protectedStart) + 1n) }));
+
+  const matchingExit = new Promise((resolve) => matching.once('exit', resolve));
+  assert.equal(pf.reap(50), 1);
+  await matchingExit;
+  assert.equal(pidAlive(protectedChild.pid), true);
 });
 
 test('a taskkill launch that Windows refuses outright signals nothing', { skip: !IS_WINDOWS && 'taskkill is used on Windows only' }, () => {
