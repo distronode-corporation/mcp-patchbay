@@ -241,6 +241,21 @@ test('CLI --write keeps a compact file compact, without a trailing newline it di
   ].join('\n'));
 });
 
+test('CLI --write refuses settings in a shared directory before backup or replacement', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  const original = '{"permissions":{"allow":["mcp__example__read"]}}\n';
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  fs.chmodSync(dir, 0o777);
+  t.after(() => fs.chmodSync(dir, 0o700));
+
+  const r = spawnSync(process.execPath, [CLI, 'rename-permissions', file, '--write'], { encoding: 'utf8', env: noConfig() });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /group- or world-writable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+});
+
 test('a config that fails to load for a reason other than its content is not reported as a config error', async (t) => {
   const dir = tmpdir();
   const file = path.join(dir, 'settings.json');

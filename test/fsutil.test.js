@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { IS_WINDOWS, ROOT, tmpdir } from './helpers.js';
-import { backup, stamp, writeAtomic } from '../src/fsutil.js';
+import { RewriteError, backup, readFileForRewrite, stamp, writeAtomic } from '../src/fsutil.js';
 
 test('writeAtomic writes through a symlink and leaves the link in place', { skip: IS_WINDOWS && 'creating a symlink needs extra privileges on Windows' }, () => {
   const dir = tmpdir();
@@ -22,6 +22,42 @@ test('writeAtomic writes through a symlink and leaves the link in place', { skip
   assert.equal(fs.readFileSync(real, 'utf8'), '{"a":1}\n');
   assert.equal(fs.statSync(real).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['link.json', 'real.json']);
+});
+
+test('rewrite helpers refuse a directory another local user can replace files in', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{}\n', { mode: 0o600 });
+  fs.chmodSync(dir, 0o777);
+  t.after(() => fs.chmodSync(dir, 0o700));
+
+  for (const rewrite of [
+    () => readFileForRewrite(file),
+    () => backup(file),
+    () => writeAtomic(file, '{"changed":true}\n', 0o600),
+  ]) {
+    assert.throws(rewrite, (e) => e instanceof RewriteError && /group- or world-writable/.test(e.message));
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), '{}\n');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+});
+
+test('writeAtomic refuses a symlink whose target directory is shared', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const linkDir = tmpdir();
+  const targetDir = tmpdir();
+  const target = path.join(targetDir, 'real.json');
+  const link = path.join(linkDir, 'link.json');
+  fs.writeFileSync(target, '{}\n', { mode: 0o600 });
+  fs.symlinkSync(target, link);
+  fs.chmodSync(targetDir, 0o777);
+  t.after(() => fs.chmodSync(targetDir, 0o700));
+
+  assert.throws(
+    () => writeAtomic(link, '{"changed":true}\n', 0o600),
+    (e) => e instanceof RewriteError && /group- or world-writable/.test(e.message),
+  );
+  assert.equal(fs.readFileSync(target, 'utf8'), '{}\n');
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
 });
 
 test('writeAtomic removes its temp file when the write fails', () => {
@@ -69,15 +105,17 @@ test('backup never overwrites an earlier backup made in the same millisecond', (
 
 test('writeAtomic reports the write\'s own error even when removing its temp file fails too', () => {
   const dir = tmpdir();
-  const target = path.join(dir, 'busy');
-  fs.mkdirSync(target);
-  fs.writeFileSync(path.join(target, 'x'), 'x');
+  const target = path.join(dir, 'settings.json');
+  fs.writeFileSync(target, '{}\n');
+  const writeError = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  const write = mock.method(fs, 'writeFileSync', () => { throw writeError; });
   const rm = mock.method(fs, 'rmSync', () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); });
   try {
-    assert.throws(() => writeAtomic(target, 'content', 0o600), (e) => /** @type {any} */ (e).code !== 'EACCES');
+    assert.throws(() => writeAtomic(target, 'content', 0o600), (e) => e === writeError);
     assert.equal(rm.mock.callCount(), 1);
   } finally {
+    write.mock.restore();
     rm.mock.restore();
   }
-  for (const f of fs.readdirSync(dir)) if (f !== 'busy') fs.rmSync(path.join(dir, f));
+  for (const f of fs.readdirSync(dir)) if (f !== 'settings.json') fs.rmSync(path.join(dir, f));
 });

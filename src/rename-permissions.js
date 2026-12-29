@@ -6,7 +6,7 @@
 // Never removes or reorders a rule. See SPEC.md §10.
 import fs from 'node:fs';
 import { ConfigError, EX_CONFIG, jsonSyntaxMessage, loadConfig, resolveConfigPath } from './config.js';
-import { backup, writeAtomic } from './fsutil.js';
+import { RewriteError, backup, readFileForRewrite, writeAtomic } from './fsutil.js';
 import { CLIENT_PREFIX, MAX_CLIENT_NAME, isValidSegment } from './naming.js';
 import { ruleMatchesEnableConfirm } from './permissions.js';
 
@@ -125,9 +125,15 @@ export async function runRenamePermissions(argv) {
   }
   let text;
   let settings;
+  let original;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    original = write ? readFileForRewrite(file) : undefined;
+    text = original ? original.content.toString('utf8') : fs.readFileSync(file, 'utf8');
   } catch (e) {
+    if (e instanceof RewriteError) {
+      process.stderr.write(`rename-permissions: ${e.message}\n`);
+      return 1;
+    }
     // Every error readFileSync throws carries a code (system and argument errors alike).
     process.stderr.write(`rename-permissions: cannot read ${file}: ${/** @type {any} */ (e).code}\n`);
     return 1;
@@ -157,10 +163,19 @@ export async function runRenamePermissions(argv) {
   // A list only gains rules computeAdditions found in it, so settings.permissions and that list
   // already exist as an object and an array.
   for (const list of LISTS) if (additions[list].length) settings.permissions[list].push(...additions[list]);
-  const mode = fs.statSync(file).mode & 0o777;
-  const bak = backup(file);
-  const indent = /^\{\n(\s+)/.exec(text)?.[1] ?? '  ';
-  writeAtomic(file, JSON.stringify(settings, null, indent) + (text.endsWith('\n') ? '\n' : ''), mode);
+  let bak;
+  try {
+    const mode = /** @type {{content: Buffer, mode: number}} */ (original).mode;
+    bak = backup(file, undefined, /** @type {{content: Buffer, mode: number}} */ (original).content);
+    const indent = /^\{\n(\s+)/.exec(text)?.[1] ?? '  ';
+    writeAtomic(file, JSON.stringify(settings, null, indent) + (text.endsWith('\n') ? '\n' : ''), mode);
+  } catch (e) {
+    if (e instanceof RewriteError) {
+      process.stderr.write(`rename-permissions: ${e.message}\n`);
+      return 1;
+    }
+    throw e;
+  }
   lines.push(`Added ${total} rule(s) to ${file}. Backup: ${bak}`);
   process.stdout.write(lines.join('\n') + '\n');
   return 0;

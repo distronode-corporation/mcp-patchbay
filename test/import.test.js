@@ -112,6 +112,22 @@ test('import backs up an existing output file and keeps mode 0600', () => {
   }
 });
 
+test('import refuses an output directory another local user can modify', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const sourceDir = tmpdir();
+  const outDir = tmpdir();
+  const from = path.join(sourceDir, 'claude.json');
+  const out = path.join(outDir, 'servers.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  fs.chmodSync(outDir, 0o777);
+  t.after(() => fs.chmodSync(outDir, 0o700));
+
+  const r = runImport(['--from', from, '--out', out]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /group- or world-writable/);
+  assert.equal(fs.existsSync(out), false);
+  assert.deepEqual(fs.readdirSync(outDir), []);
+});
+
 test('import fails clearly on a missing --from', () => {
   const r = runImport(['--out', '/path/to/nowhere.json']);
   assert.notEqual(r.status, 0);
