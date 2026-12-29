@@ -26,7 +26,7 @@
     "The config is not Claude Code's `mcpServers` format. It needs `\"version\": 1` and a `servers` object, each server has exactly one of `command` or `url`, and an unknown key anywhere, such as `type`, exits with code 78. `policy` is `allow`, `confirm` (the default) or `deny`.",
     "`${VAR}` is not expanded in `command`, `args` or `env`, unlike in Claude Code's own config; only header values may hold it. A child already gets the patchbay's environment, so leave an inherited variable out of `env`.",
     "`mcp-patchbay import` replaces the `--out` file (after a backup) and does not merge, and it never changes Claude Code's config. Remove each imported server with `claude mcp remove <name>` afterwards, or it runs twice.",
-    "If a `confirm` server is declined with no prompt shown, as in the Claude Code VS Code extension, set `\"confirmVia\": \"host\"` in the config. The agent then calls `enable_confirm` for that server instead of `enable`.",
+    "If a `confirm` server is declined with no prompt shown, as in the Claude Code VS Code extension, set `\"confirmVia\": \"host\"` in the config. The agent then calls `enable_confirm` for that server instead of `enable`, and only the client's own permission prompt asks the person. Never use it with `bypassPermissions` or another mode that skips that prompt: the server would start with nobody asked.",
     "With the Claude Code plugin the tools are named `mcp__plugin_patchbay_patchbay__<tool>`, not `mcp__patchbay__<tool>`. Write permission rules with that prefix yourself: `rename-permissions` and `doctor` do not cover it."
   ]
 }
