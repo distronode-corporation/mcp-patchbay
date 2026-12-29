@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   CallToolResultSchema,
@@ -29,7 +30,13 @@ import { VERSION } from './version.js';
 const IS_WINDOWS = process.platform === 'win32';
 export const AUTH_MARKER = 'Please authorize this client by visiting:';
 const URL_RE = /https?:\/\/[^\s'"<>]+/;
-const MAX_LINE = 64 * 1024 * 1024;
+/** Maximum UTF-8 size of one child protocol message before it is parsed. */
+export const MAX_CHILD_MESSAGE_BYTES = 4 * 1024 * 1024;
+export const TOOL_DISCOVERY_MAX_BYTES = 4 * 1024 * 1024;
+export const TOOL_DISCOVERY_MAX_TOOLS = 1000;
+export const TOOL_DISCOVERY_MAX_PAGES = 32;
+export const TOOL_DISCOVERY_MAX_DEPTH = 32;
+export const TOOL_DISCOVERY_MAX_ELAPSED_MS = 60000;
 const NOISE_LINE_MAX = 500;
 /** How much of each end of a discarded line is kept, to find the request it answers. */
 const EDGE = 200;
@@ -42,8 +49,35 @@ const RESULT_FIRST = new RegExp(`^\\s*\\{\\s*(?:${VERSION_KEY}\\s*,\\s*)?"(?:res
 /** The last brace closes the message, so a plain number before it (or before jsonrpc) is the message's own. */
 const ID_LAST = new RegExp(`,\\s*"id"\\s*:\\s*"?(\\d+)"?\\s*(?:,\\s*${VERSION_KEY}\\s*)?\\}\\s*$`);
 const KILL_GRACE_MS = 2000;
+const OVERSIZED_ANSWER = 'the server sent an answer longer than';
 /** Largest delay setTimeout accepts; used as "no cap". */
 export const NO_CAP_MS = 2147483647;
+
+export class ToolDiscoveryLimitError extends Error {
+  /** @param {string} detail */
+  constructor(detail) {
+    super(`tool discovery limit exceeded: ${detail}`);
+    this.name = 'ToolDiscoveryLimitError';
+  }
+}
+
+/**
+ * Checks untrusted decoded JSON without recursively trusting its shape. Recursion itself is
+ * bounded by maxDepth, while broad arrays and objects are visited one member at a time.
+ * @param {unknown} value
+ * @param {number} maxDepth
+ * @param {number} [depth]
+ */
+function exceedsJsonDepth(value, maxDepth, depth = 0) {
+  if (value === null || typeof value !== 'object') return false;
+  if (depth >= maxDepth) return true;
+  if (Array.isArray(value)) {
+    for (const item of value) if (exceedsJsonDepth(item, maxDepth, depth + 1)) return true;
+  } else {
+    for (const item of Object.values(value)) if (exceedsJsonDepth(item, maxDepth, depth + 1)) return true;
+  }
+  return false;
+}
 
 /**
  * Loose tools/list result: we validate each tool separately (naming.mapTools) and keep the
@@ -126,11 +160,11 @@ export class ChildProcessTransport {
    * @param {(raw: string) => void} [o.onStderrLine]
    * @param {(pid: number) => void} [o.onSpawn]
    * @param {(info: {code: number|null, signal: string|null}) => void} [o.onExit]
-   * @param {number} [o.maxLine] longest stdout line kept, in characters (default 64 MiB)
+   * @param {number} [o.maxLine] largest UTF-8 stdout message parsed (default 4 MiB)
    */
   constructor(o) {
     this.o = o;
-    this.maxLine = o.maxLine ?? MAX_LINE;
+    this.maxLine = o.maxLine ?? MAX_CHILD_MESSAGE_BYTES;
     this.stderr = new RingBuffer(20);
     this.noise = new RingBuffer(20);
     /** @type {import('node:child_process').ChildProcess | null} */
@@ -229,17 +263,17 @@ export class ChildProcessTransport {
   /** @param {string} chunk */
   #onStdout(chunk) {
     this.outBuf += this.oversized ? this.#discard(this.oversized, chunk) : chunk;
-    if (this.outBuf.length > this.maxLine && !this.outBuf.includes('\n')) {
-      this.noise.push(`[discarded ${this.outBuf.length} bytes without a newline]`);
-      this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
-      this.outBuf = '';
-      return;
-    }
     let i;
     while ((i = this.outBuf.indexOf('\n')) !== -1) {
       const line = this.outBuf.slice(0, i).replace(/\r$/, '');
       this.outBuf = this.outBuf.slice(i + 1);
       if (!line.trim()) continue;
+      const bytes = Buffer.byteLength(line, 'utf8');
+      if (bytes > this.maxLine) {
+        this.noise.push(`[discarded ${bytes} byte stdout message]`);
+        this.#rejectOversizedAnswer(line.slice(0, EDGE), line.slice(-EDGE));
+        continue;
+      }
       let msg;
       try {
         msg = JSON.parse(line);
@@ -252,6 +286,11 @@ export class ChildProcessTransport {
         this.noise.push(redact(line, this.o.secrets).slice(0, NOISE_LINE_MAX));
       }
     }
+    if (Buffer.byteLength(this.outBuf, 'utf8') > this.maxLine) {
+      this.noise.push(`[discarded stdout message longer than ${this.maxLine} bytes without a newline]`);
+      this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
+      this.outBuf = '';
+    }
   }
 
   /** @param {any} msg */
@@ -261,6 +300,14 @@ export class ChildProcessTransport {
     } catch (e) {
       this.onerror?.(/** @type {Error} */ (e));
     }
+  }
+
+  /** @param {string} head @param {string} tail */
+  #rejectOversizedAnswer(head, tail) {
+    const id = ID_FIRST.exec(head) ?? (RESULT_FIRST.test(head) ? ID_LAST.exec(tail) : null);
+    if (!id) return;
+    const message = `${OVERSIZED_ANSWER} ${this.maxLine} bytes, which was discarded`;
+    this.#deliver({ jsonrpc: '2.0', id: Number(id[1]), error: { code: ErrorCode.InternalError, message } });
   }
 
   /**
@@ -275,11 +322,7 @@ export class ChildProcessTransport {
     line.tail = (line.tail + (end === -1 ? chunk : chunk.slice(0, end))).slice(-EDGE);
     if (end === -1) return '';
     this.oversized = null;
-    const id = ID_FIRST.exec(line.head) ?? (RESULT_FIRST.test(line.head) ? ID_LAST.exec(line.tail) : null);
-    if (id) {
-      const message = `the server sent an answer longer than ${this.maxLine} characters, which was discarded`;
-      this.#deliver({ jsonrpc: '2.0', id: Number(id[1]), error: { code: ErrorCode.InternalError, message } });
-    }
+    this.#rejectOversizedAnswer(line.head, line.tail);
     return chunk.slice(end + 1);
   }
 
@@ -491,26 +534,63 @@ export class Child extends EventEmitter {
   }
 
   /**
-   * Lists all tools, following nextCursor.
+   * Lists all tools within one aggregate resource budget, following nextCursor.
    * @param {number} [timeoutMs]
    * @returns {Promise<Array<Record<string, any>>>}
    */
-  async listTools(timeoutMs = 60000) {
+  async listTools(timeoutMs = TOOL_DISCOVERY_MAX_ELAPSED_MS) {
     const client = /** @type {Client} */ (this.client);
     const tools = [];
+    const elapsedBudget = Math.min(Math.max(1, timeoutMs), TOOL_DISCOVERY_MAX_ELAPSED_MS);
+    const deadline = performance.now() + elapsedBudget;
+    let totalBytes = 0;
     /** @type {string | undefined} */
     let cursor;
-    for (let page = 0; page < 1000; page++) {
-      const r = await client.request(
-        { method: 'tools/list', params: cursor ? { cursor } : {} },
-        LooseListToolsResultSchema,
-        { timeout: timeoutMs },
-      );
+    for (let page = 0; ; page++) {
+      if (page >= TOOL_DISCOVERY_MAX_PAGES) {
+        await this.#rejectToolDiscovery(`more than ${TOOL_DISCOVERY_MAX_PAGES} pages`);
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) await this.#rejectToolDiscovery(`more than ${elapsedBudget} ms elapsed`);
+      let r;
+      try {
+        r = await client.request(
+          { method: 'tools/list', params: cursor ? { cursor } : {} },
+          LooseListToolsResultSchema,
+          { timeout: remaining },
+        );
+      } catch (e) {
+        if (performance.now() >= deadline) await this.#rejectToolDiscovery(`more than ${elapsedBudget} ms elapsed`);
+        if (/** @type {Error} */ (e).message.includes(OVERSIZED_ANSWER)) {
+          await this.#rejectToolDiscovery(`a page exceeded ${MAX_CHILD_MESSAGE_BYTES} bytes`);
+        }
+        throw e;
+      }
+      if (performance.now() >= deadline) await this.#rejectToolDiscovery(`more than ${elapsedBudget} ms elapsed`);
+      if (exceedsJsonDepth(r, TOOL_DISCOVERY_MAX_DEPTH)) {
+        await this.#rejectToolDiscovery(`tool metadata exceeds ${TOOL_DISCOVERY_MAX_DEPTH} levels`);
+      }
+      const pageBytes = Buffer.byteLength(JSON.stringify(r), 'utf8');
+      if (totalBytes + pageBytes > TOOL_DISCOVERY_MAX_BYTES) {
+        await this.#rejectToolDiscovery(`tool metadata exceeds ${TOOL_DISCOVERY_MAX_BYTES} bytes`);
+      }
+      if (tools.length + r.tools.length > TOOL_DISCOVERY_MAX_TOOLS) {
+        await this.#rejectToolDiscovery(`more than ${TOOL_DISCOVERY_MAX_TOOLS} tools`);
+      }
+      if (performance.now() >= deadline) await this.#rejectToolDiscovery(`more than ${elapsedBudget} ms elapsed`);
+      totalBytes += pageBytes;
       tools.push(...r.tools);
       if (!r.nextCursor || r.nextCursor === cursor) break;
       cursor = r.nextCursor;
     }
     return tools;
+  }
+
+  /** @param {string} detail @returns {Promise<never>} */
+  async #rejectToolDiscovery(detail) {
+    const error = new ToolDiscoveryLimitError(detail);
+    await this.close().catch(() => {});
+    throw error;
   }
 
   /**

@@ -13,11 +13,11 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import { AUTH_MARKER } from '../src/children.js';
+import { AUTH_MARKER, ToolDiscoveryLimitError } from '../src/children.js';
 import { validateConfig } from '../src/config.js';
 import { createLogger } from '../src/log.js';
 import { PidFiles } from '../src/process.js';
-import { Patchbay } from '../src/server.js';
+import { Patchbay, RELIST_MIN_INTERVAL_MS } from '../src/server.js';
 import { POSIX_ONLY, ROOT, tmpdir } from './helpers.js';
 
 const SCRIPTED = path.join(ROOT, 'test', 'fixtures', 'scripted-server.mjs');
@@ -288,6 +288,42 @@ test('tools/list_changed: ignored while starting, coalesced while re-listing, an
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(lists(), 3);
   assert.equal(pb.slots.get('eager').state, 'on');
+});
+
+test('tools/list_changed relists have a minimum interval and one trailing run', async (t) => {
+  const { pb } = patchbay(t, { noisy: scripted() });
+  const slot = pb.slots.get('noisy');
+  assert.equal((await pb.startSlot(slot)).ok, true);
+  const calls = [];
+  const first = Promise.withResolvers();
+  slot.child.listTools = async () => {
+    calls.push(Date.now());
+    if (calls.length === 1) await first.promise;
+    return [{ name: 'one', inputSchema: { type: 'object' } }];
+  };
+  slot.child.emit('tools-changed');
+  await until(() => calls.length === 1);
+  for (let i = 0; i < 20; i++) slot.child.emit('tools-changed');
+  first.resolve();
+  await until(() => calls.length === 2);
+  assert.ok(calls[1] - calls[0] >= RELIST_MIN_INTERVAL_MS - 20);
+  await new Promise((resolve) => setTimeout(resolve, RELIST_MIN_INTERVAL_MS + 50));
+  assert.equal(calls.length, 2);
+});
+
+test('a discovery-budget violation during relist closes and unpublishes only that child', async (t) => {
+  const { pb } = patchbay(t, { limited: scripted(), healthy: scripted() });
+  const limited = pb.slots.get('limited');
+  const healthy = pb.slots.get('healthy');
+  assert.equal((await pb.startSlot(limited)).ok, true);
+  assert.equal((await pb.startSlot(healthy)).ok, true);
+  limited.child.listTools = async () => { throw new ToolDiscoveryLimitError('test limit'); };
+  limited.child.emit('tools-changed');
+  await until(() => limited.state === 'failed');
+  assert.match(limited.lastError, /tool discovery limit exceeded/);
+  assert.deepEqual(limited.published, []);
+  assert.equal(healthy.state, 'on');
+  assert.ok(pb.publishedTools().some((tool) => tool.name === 'healthy__one'));
 });
 
 test('a disable while re-listing drops the late answer', async (t) => {

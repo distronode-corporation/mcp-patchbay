@@ -9,7 +9,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote } from '../src/children.js';
+import {
+  AUTH_MARKER,
+  Child,
+  ChildProcessTransport,
+  isMcpRemote,
+  ToolDiscoveryLimitError,
+  TOOL_DISCOVERY_MAX_BYTES,
+  TOOL_DISCOVERY_MAX_DEPTH,
+  TOOL_DISCOVERY_MAX_PAGES,
+  TOOL_DISCOVERY_MAX_TOOLS,
+} from '../src/children.js';
 import { validateConfig } from '../src/config.js';
 import { createLogger } from '../src/log.js';
 import { POSIX_ONLY, ROOT, tmpdir } from './helpers.js';
@@ -42,6 +52,15 @@ function childOf(entry, o = {}) {
   const log = createLogger({ debug: true, write: (s) => lines.push(s) });
   const child = new Child({ entry, oauth: { ...OAUTH, configDir: path.join(tmpdir(), 'oauth') }, clientCapabilities: {}, log, ...o });
   return { child, lines };
+}
+
+/** A process-free Child whose SDK request and close boundaries are observable. */
+function discoveryStub(request) {
+  const { child } = childOf(scriptedEntry({}));
+  let closed = false;
+  child.client = { request };
+  child.close = async () => { closed = true; };
+  return { child, closed: () => closed };
 }
 
 test('isMcpRemote: an entry with no command, and a runner with no args, are not mcp-remote', () => {
@@ -81,7 +100,7 @@ test('a child that closes its stdin: writes fail with EPIPE, reported once throu
   }
 });
 
-test('stdout: blank lines are skipped, a long line with its newline is kept as noise, one without is discarded', async () => {
+test('stdout: blank lines are skipped, and complete or unterminated oversized lines are discarded', async () => {
   const code = [
     'const w = (s) => new Promise((r) => process.stdout.write(s, () => setTimeout(r, 150)));',
     // Two unterminated writes: even if the first shares a read with the line before it, the
@@ -92,8 +111,8 @@ test('stdout: blank lines are skipped, a long line with its newline is kept as n
   await t.start();
   await until(() => t.closed);
   const noise = t.noise.lines(5);
-  assert.equal(noise[0], 'y'.repeat(300), 'the blank lines left nothing, the long line is kept');
-  assert.match(noise[1], /^\[discarded (300|600) bytes without a newline\]$/);
+  assert.equal(noise[0], '[discarded 300 byte stdout message]');
+  assert.equal(noise[1], '[discarded stdout message longer than 100 bytes without a newline]');
 });
 
 test('stdout: an answer over the limit becomes an error for its request, wherever its id is', async () => {
@@ -129,7 +148,7 @@ test('stdout: an answer over the limit becomes an error for its request, whereve
   t.onmessage = (m) => seen.push(m);
   await t.start();
   await until(() => t.closed);
-  const error = { code: -32603, message: 'the server sent an answer longer than 100 characters, which was discarded' };
+  const error = { code: -32603, message: 'the server sent an answer longer than 100 bytes, which was discarded' };
   assert.deepEqual(seen, [
     ...[1, 2, 3, 7, 8].map((id) => ({ jsonrpc: '2.0', id, error })),
     { jsonrpc: '2.0', id: 9, result: {} },
@@ -206,6 +225,57 @@ test('listTools follows nextCursor across pages and stops on a cursor that repea
   t.after(() => looping.close());
   await looping.start(10000);
   assert.deepEqual((await looping.listTools(10000)).map((x) => x.name), ['a', 'b']);
+});
+
+test('listTools closes a child that exceeds any aggregate discovery budget', async (t) => {
+  await t.test('tool count', async () => {
+    const page = {
+      tools: Array.from({ length: TOOL_DISCOVERY_MAX_TOOLS + 1 }, (_, i) => ({ name: `t${i}`, inputSchema: { type: 'object' } })),
+    };
+    const stub = discoveryStub(async () => page);
+    await assert.rejects(stub.child.listTools(), ToolDiscoveryLimitError);
+    assert.equal(stub.closed(), true);
+  });
+
+  await t.test('serialized bytes', async () => {
+    let pages = 0;
+    const stub = discoveryStub(async () => ({
+      tools: [{ name: `large-${pages}`, inputSchema: { type: 'object' }, description: 'x'.repeat(Math.floor(TOOL_DISCOVERY_MAX_BYTES / 2)) }],
+      ...(pages++ === 0 ? { nextCursor: 'second' } : {}),
+    }));
+    await assert.rejects(stub.child.listTools(), /tool metadata exceeds .* bytes/);
+    assert.equal(pages, 2);
+    assert.equal(stub.closed(), true);
+  });
+
+  await t.test('metadata depth', async () => {
+    let nested = { type: 'string' };
+    for (let i = 0; i < TOOL_DISCOVERY_MAX_DEPTH; i++) nested = { items: nested };
+    const page = { tools: [{ name: 'deep', inputSchema: nested }] };
+    const stub = discoveryStub(async () => page);
+    await assert.rejects(stub.child.listTools(), /metadata exceeds .* levels/);
+    assert.equal(stub.closed(), true);
+  });
+
+  await t.test('page count', async () => {
+    let requests = 0;
+    const stub = discoveryStub(async () => ({
+      tools: [{ name: `p${requests}`, inputSchema: { type: 'object' } }],
+      nextCursor: String(++requests),
+    }));
+    await assert.rejects(stub.child.listTools(), /more than .* pages/);
+    assert.equal(requests, TOOL_DISCOVERY_MAX_PAGES);
+    assert.equal(stub.closed(), true);
+  });
+
+  await t.test('elapsed time', async () => {
+    const stub = discoveryStub(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { tools: [], nextCursor: 'more' };
+    });
+    await assert.rejects(stub.child.listTools(5), /more than 5 ms elapsed/);
+    assert.equal(stub.closed(), true);
+  });
 });
 
 test('requests the patchbay\'s client did not declare, or does not know, are refused as method not found', async (t) => {

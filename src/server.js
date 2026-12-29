@@ -15,7 +15,7 @@ import {
   McpError,
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { Child, NO_CAP_MS } from './children.js';
+import { Child, NO_CAP_MS, ToolDiscoveryLimitError } from './children.js';
 import { autostartFor } from './config.js';
 import { buildInstructions, truncate } from './instructions.js';
 import { mapTools, splitExposed } from './naming.js';
@@ -31,6 +31,7 @@ const CLIENT_READY_WAIT_MS = 30000;
 const ENABLE_INSTRUCTIONS_MAX = 2000;
 const SAMPLE_TOOLS = 10;
 const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true };
+export const RELIST_MIN_INTERVAL_MS = 1000;
 
 /**
  * @typedef {'off'|'starting'|'waiting-for-sign-in'|'on'|'failed'} State
@@ -41,7 +42,8 @@ const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true };
  *   inFlight: number, startPromise: Promise<{ok: boolean, error?: string}> | null,
  *   confirmPromise: Promise<{ok: boolean, message?: string}> | null,
  *   authUrls: Set<string>, urlElicitationId?: string, startAbort?: AbortController,
- *   relisting: boolean, relistAgain: boolean, lastNotify?: Promise<boolean>,
+ *   relisting: boolean, relistAgain: boolean, lastRelistAt: number,
+ *   relistTimer: ReturnType<typeof setTimeout> | null, lastNotify?: Promise<boolean>,
  *   restart: {promise: Promise<any>} | null
  * }} Slot
  */
@@ -78,6 +80,7 @@ export class Patchbay {
       const slot = {
         name, entry, state: 'off', child: null, published: [], skipped: [], inFlight: 0,
         startPromise: null, confirmPromise: null, authUrls: new Set(), relisting: false, relistAgain: false,
+        lastRelistAt: 0, relistTimer: null,
         restart: null,
       };
       this.slots.set(name, slot);
@@ -561,6 +564,7 @@ export class Patchbay {
     slot.urlElicitationId = undefined;
     slot.startAbort = new AbortController();
     slot.lastNotify = undefined;
+    this.#resetRelist(slot);
     const child = new Child({
       entry,
       oauth: this.config.oauth,
@@ -665,6 +669,7 @@ export class Patchbay {
     slot.state = 'failed';
     slot.lastError = describe();
     slot.child = null;
+    this.#resetRelist(slot);
     this.#unpublish(slot);
     this.notifyToolsChanged();
     // Give the last stderr lines a moment to arrive before quoting them.
@@ -680,8 +685,18 @@ export class Patchbay {
     slot.child = null;
     slot.state = 'off';
     slot.lastError = undefined;
+    this.#resetRelist(slot);
     this.#unpublish(slot);
     if (child) await child.close().catch(() => {});
+  }
+
+  /** @param {Slot} slot */
+  #resetRelist(slot) {
+    if (slot.relistTimer) clearTimeout(slot.relistTimer);
+    slot.relistTimer = null;
+    slot.relisting = false;
+    slot.relistAgain = false;
+    slot.lastRelistAt = 0;
   }
 
   /**
@@ -690,23 +705,50 @@ export class Patchbay {
    */
   async #relist(slot, child) {
     if (slot.child !== child || slot.state !== 'on') return;
-    if (slot.relisting) {
+    if (slot.relisting || slot.relistTimer) {
       slot.relistAgain = true;
       return;
     }
-    slot.relisting = true;
-    try {
-      do {
+    const wait = slot.lastRelistAt + RELIST_MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) {
+      slot.relistAgain = true;
+      const timer = setTimeout(() => {
+        if (slot.relistTimer !== timer) return;
+        slot.relistTimer = null;
+        if (!slot.relistAgain) return;
         slot.relistAgain = false;
-        const tools = await child.listTools();
-        if (slot.child !== child || slot.state !== 'on') return;
-        this.#publish(slot, tools);
-        this.notifyToolsChanged();
-      } while (slot.relistAgain);
+        void this.#relist(slot, child);
+      }, wait);
+      timer.unref?.();
+      slot.relistTimer = timer;
+      return;
+    }
+    slot.relisting = true;
+    slot.lastRelistAt = Date.now();
+    try {
+      const tools = await child.listTools();
+      if (slot.child !== child || slot.state !== 'on') return;
+      this.#publish(slot, tools);
+      this.notifyToolsChanged();
     } catch (e) {
-      this.log.warn(`${slot.name}: re-listing tools failed: ${/** @type {Error} */ (e).message}`, child.secrets);
+      if (e instanceof ToolDiscoveryLimitError && slot.child === child && slot.state === 'on') {
+        slot.state = 'failed';
+        slot.lastError = redact(e.message, child.secrets);
+        slot.child = null;
+        this.#resetRelist(slot);
+        this.#unpublish(slot);
+        this.notifyToolsChanged();
+        this.log.warn(`${slot.name}: ${slot.lastError}`, child.secrets);
+        await child.close().catch(() => {});
+      } else {
+        this.log.warn(`${slot.name}: re-listing tools failed: ${/** @type {Error} */ (e).message}`, child.secrets);
+      }
     } finally {
       slot.relisting = false;
+      if (slot.relistAgain) {
+        slot.relistAgain = false;
+        void this.#relist(slot, child);
+      }
     }
   }
 
