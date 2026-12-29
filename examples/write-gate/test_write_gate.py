@@ -5,10 +5,12 @@
 """Tests for write_gate.py. Run: python3 -m unittest discover -s examples/write-gate -v"""
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import write_gate as wg  # noqa: E402
@@ -61,6 +63,9 @@ class DecideTests(unittest.TestCase):
         self.assertIsNotNone(wg.decide(e, CONFIG))
         wg.decide(dict(e, hook_event_name="PostToolUse"), CONFIG)
         self.assertIsNone(wg.decide(e, CONFIG))
+        if os.name == "posix":
+            state = os.stat(os.path.join(self.tmp.name, wg._state_name("s1")))
+            self.assertEqual(stat.S_IMODE(state.st_mode), 0o600)
         # the direct name shares the approval, a new session does not
         self.assertIsNone(wg.decide(self.event("mcp__example-remote__create_item", {"a": ["prod", {"b": "deploy-bot@example.com"}]}), CONFIG))
         self.assertIsNotNone(wg.decide(self.event("mcp__example-remote__create_item", {"owner": "deploy-bot@example.com"}, session="s2"), CONFIG))
@@ -86,6 +91,54 @@ class DecideTests(unittest.TestCase):
         cfg = {"identities": ["prod-example"], "tools": None}
         out = wg.decide(self.event("Bash", {"command": "deploy --project prod-example"}), cfg)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def _forged_state(self, directory, mode=0o600):
+        path = os.path.join(directory, wg._state_name("s1"))
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(["deploy-bot@example.com"], f)
+        os.chmod(path, mode)
+        return path
+
+    @unittest.skipUnless(os.name == "posix", "POSIX ownership and mode checks")
+    def test_other_owned_state_directory_does_not_suppress_ask(self):
+        self._forged_state(self.tmp.name)
+        with mock.patch.object(wg.os, "geteuid", return_value=os.geteuid() + 1):
+            out = wg.decide(self.event("mcp__example-remote__create_item", {"owner": "deploy-bot@example.com"}), CONFIG)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX ownership and mode checks")
+    def test_public_state_directory_does_not_suppress_ask(self):
+        self._forged_state(self.tmp.name)
+        os.chmod(self.tmp.name, 0o777)
+        out = wg.decide(self.event("mcp__example-remote__create_item", {"owner": "deploy-bot@example.com"}), CONFIG)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+        with self.assertRaises(PermissionError):
+            wg.remember("s1", ["deploy-bot@example.com"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink checks")
+    def test_symlinked_state_directory_does_not_suppress_ask(self):
+        real = os.path.join(self.tmp.name, "real")
+        link = os.path.join(self.tmp.name, "link")
+        os.mkdir(real, 0o700)
+        self._forged_state(real)
+        os.symlink(real, link)
+        os.environ["WRITE_GATE_STATE_DIR"] = link
+        out = wg.decide(self.event("mcp__example-remote__create_item", {"owner": "deploy-bot@example.com"}), CONFIG)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file integrity checks")
+    def test_symlinked_or_public_state_file_does_not_suppress_ask(self):
+        target = os.path.join(self.tmp.name, "target.json")
+        with open(target, "w", encoding="utf-8") as f:
+            json.dump(["deploy-bot@example.com"], f)
+        os.chmod(target, 0o600)
+        state = os.path.join(self.tmp.name, wg._state_name("s1"))
+        os.symlink(target, state)
+        event = self.event("mcp__example-remote__create_item", {"owner": "deploy-bot@example.com"})
+        self.assertEqual(wg.decide(event, CONFIG)["hookSpecificOutput"]["permissionDecision"], "ask")
+        os.unlink(state)
+        self._forged_state(self.tmp.name, 0o644)
+        self.assertEqual(wg.decide(event, CONFIG)["hookSpecificOutput"]["permissionDecision"], "ask")
 
 
 class ScriptTests(unittest.TestCase):
@@ -144,7 +197,6 @@ class ScriptTests(unittest.TestCase):
     def test_an_internal_error_fails_closed(self):
         import contextlib
         import io
-        from unittest import mock
         payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}}).encode("utf-8")
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:

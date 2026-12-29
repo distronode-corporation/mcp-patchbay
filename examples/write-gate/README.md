@@ -37,8 +37,14 @@ permission rules. If you decline, it keeps asking.
    }
    ```
 
-Session state is kept in `$WRITE_GATE_STATE_DIR`, or by default in
-`<tmp>/write-gate-<uid>/`, as one small file per session (named by a hash of the session id).
+Session state is kept in `$WRITE_GATE_STATE_DIR`. By default it uses
+`$XDG_RUNTIME_DIR/write-gate/` when available, `<tmp>/write-gate-<uid>/` on other POSIX systems,
+or `%LOCALAPPDATA%\write-gate\` on Windows. There is one small file per session, named by a hash
+of the session id.
+
+On POSIX, the state directory must be a real directory owned by the current user with no group or
+other access, and state files must be regular owner-only files. Unsafe state is ignored so a
+matching PreToolUse call asks again. Writes use a random private temporary file and atomic rename.
 
 ## Tests
 
