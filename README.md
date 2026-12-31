@@ -54,6 +54,9 @@ only the ones a task needs are running and visible.
 Without elicitation support, `confirm` servers cannot be enabled. That is deliberate: the
 patchbay fails closed.
 
+Run the package as a command, not as a library: its `exports` offer only the `Patchbay` class and
+two timeout constants (`src/server.js`) and `package.json`, not the config loader that class needs.
+
 Contents: [Quick start](#quick-start) · [Config reference](#config-reference) ·
 [Naming contract](#naming-contract) · [Moving from Claude Code: `import` and
 `rename-permissions`](#moving-from-claude-code) · [Policy and safety model](#policy-and-safety-model) ·
