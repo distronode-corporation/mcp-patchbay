@@ -308,9 +308,10 @@ error messages re-thrown from children. In order:
 2. URL userinfo: `scheme://user:pass@` → `scheme://[redacted]@`.
 3. URL query strings: `?…` up to whitespace, a quote or `#` → `?[redacted]`.
 4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` and `Token <x>` likewise, except where `<x>` is a
-   word of at most 15 letters, lower case after the first (`Token expired`). After the
-   word `Authorization`, on the same line, the value after each of the three is always hidden,
-   whatever stands between them, and case does not matter.
+   word of at most 15 letters, lower case after the first (`Token expired`). A line with the word
+   `authorization` is cut instead: everything after its first `Bearer`, `Basic` or `Token`, to the
+   end of the line, becomes one `[redacted]`. Case does not matter there. The other steps read what
+   comes before and after such a cut separately.
 5. `key=value` and `"key": "value"` where key matches
    `token|secret|password|passwd|api[_-]?key|authorization|cookie|session`.
 6. Known prefixes: `sk-…`, `sk_live_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`,

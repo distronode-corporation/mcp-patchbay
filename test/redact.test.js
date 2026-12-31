@@ -39,32 +39,39 @@ test('a sentence that starts with Token or Basic survives, a credential after th
     'Token abcdefghijklmnopqrst': 'Token [redacted]',
     'Token some-value': 'Token [redacted]',
     'Bearer expired': 'Bearer [redacted]',
-    'authorization: Basic abcdefgh': 'authorization: Basic [redacted]',
   };
   for (const [input, want] of Object.entries(cases)) assert.equal(redact(input), want, input);
-  assert.equal(redact('Authorization: none\nToken expired'), 'Authorization: [redacted]\nToken expired', 'the next line is another');
-  assert.equal(redact('authorization: Basic plum-orchard', ['plum-orchard']), 'authorization: Basic [redacted]', 'once');
-  assert.equal(redact('{"Authorization":"Token abcdefgh","password":"hunter","a":1}'), '{"Authorization":"[redacted]","password":"[redacted]","a":1}', 'what follows is read as before');
-  assert.equal(redact("{'Authorization': 'Basic abcdefgh', 'Accept': '*/*'}"), "{'Authorization': 'Basic [redacted]', 'Accept': '*/*'}");
+});
+
+test('a line with the word authorization ends at its first scheme, however it is printed', () => {
+  // What is printed before the scheme, and after it.
+  const forms = {
+    plain: ['Authorization: ', ' abcdefgh'],
+    'more after it': ['authorization=', ' abcdefgh, status 401: try again'],
+    aligned: ['Authorization                                 ', '          abcdefgh'],
+    tabs: ['HTTP_AUTHORIZATION\t\t\t\t\t\t\t\t\t\t\t\t\t\t', '\t\tabcdefgh'],
+    quoted: ['{"Authorization": "', ' abcdefgh", "Accept": "*/*"}'],
+    'quoted, single': ["{'authorization': '", " abcdefgh', 'Accept': '*/*'}"],
+    escaped: ['{\\"Authorization\\":\\"', ' abcdefgh\\",\\"Accept\\":\\"*/*\\"}'],
+    'bracketed pair': ["[('Proxy-Authorization', '", " abcdefgh'), ('Accept', '*/*')]"],
+    'Python bytes': ["{b'Authorization': b'", " abcdefgh', b'Accept': b'*/*'}"],
+    parameter: ['Authorization: ', ' token="abcdefgh"'],
+    'parameter with spaces': ['Authorization: ', ' token = "abcdefgh"'],
+    'the word comes last': ['sent ', ' abcdefgh as authorization'],
+  };
   for (const scheme of ['Token', 'token', 'Basic', 'BASIC', 'Bearer', 'bearer']) {
-    for (const s of [
-      `Authorization: ${scheme} abcdefgh`,
-      `authorization=${scheme} abcdefgh`,
-      `{"Authorization": "${scheme} abcdefgh"}`,
-      `{'Authorization': '${scheme} abcdefgh'}`,
-      `{'AUTHORIZATION':'${scheme} abcdefgh', 'Accept': '*/*'}`,
-      `{ authorization: '${scheme} abcdefgh' }`,
-      `{\\"Authorization\\": \\"${scheme} abcdefgh\\"}`,
-      `[('Proxy-Authorization', '${scheme} abcdefgh')]`,
-      `{b'Authorization': b'${scheme} abcdefgh'}`,
-      `Authorization                                 ${scheme}     abcdefgh`,
-      `| authorization |                             | "${scheme}" | "abcdefgh" |`,
-      `HTTP_AUTHORIZATION\t\t\t\t\t\t\t\t\t\t\t\t\t\t=> ${scheme}:abcdefgh`,
-      `authorization (sent by the client, second try): ${scheme} token="abcdefgh"`,
-      `authorization: ${scheme} token=\\"abcdefgh\\"`,
-      `authorization: ${scheme} first, then ${scheme} abcdefgh`,
-    ]) assert.ok(!redact(s).includes('abcdefgh'), `${s} => ${redact(s)}`);
+    for (const [form, [before, after]] of Object.entries(forms)) {
+      const want = `${before}${scheme} [redacted]`;
+      assert.equal(redact(before + scheme + after), want, form);
+      assert.equal(redact(want), want, `${form}, a second time`);
+      for (const end of ['\n', '\r\n']) {
+        const next = `${end}Token expired, see /path/to/log${end}`;
+        assert.equal(redact(before + scheme + after + next), want + next, `${form}: the next line is untouched`);
+      }
+    }
   }
+  assert.equal(redact('"Authorization": "Token abcdefgh",\n"password": "hunter"'), '"Authorization": "Token [redacted]\n"password": "[redacted]"', 'and read by the other rules');
+  assert.equal(redact('password=hunter authorization: Token'), 'password=[redacted] authorization: [redacted]', 'nothing after the scheme');
 });
 
 test('ordinary text and absolute paths survive', () => {
@@ -127,7 +134,7 @@ test('a remote url is a secret: whole, each path segment of 6+ chars, and each q
 
 test('redaction stays linear on long runs that look like the start of a url', () => {
   // Each took tens of seconds at this size before the url rules were bounded.
-  for (const s of ['a.'.repeat(131072), 'http://'.repeat(37449), 'ab://'.repeat(52428), 'authorization '.repeat(18724), 'authorization Token '.repeat(13107), `authorization Token${' '.repeat(262144)}`]) {
+  for (const s of ['a.'.repeat(131072), 'http://'.repeat(37449), 'ab://'.repeat(52428), 'authorization '.repeat(18724), 'authorization Token '.repeat(13107), 'authorization Token x\n'.repeat(11915)]) {
     const t = Date.now();
     redact(s);
     assert.ok(Date.now() - t < 3000, `${s.slice(0, 8)}... took ${Date.now() - t} ms`);

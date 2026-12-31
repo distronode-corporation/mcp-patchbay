@@ -21,12 +21,9 @@ const RULES = [
   // URL query strings: keep the path, drop everything from ? to whitespace, quote or #. The
   // query is optional so a url without one is consumed whole, not rescanned from each scheme.
   [/\b((?:https?|wss?|ftp|file):\/\/[^\s?#'"<>]*)(\?[^\s#'"<>]*)?/gi, (m, url, query) => (query ? `${url}?${R}` : m)],
-  // After the word authorization, on the same line, what follows a scheme is always a credential,
-  // whatever stands between them: quotes, brackets, spaces that align a table, a parameter's name.
-  // The closing quote stays, for the rules below.
-  [/authorization[^\r\n]*/gi, (line) => line.replace(/((?:Bearer|Basic|Token)[^A-Za-z0-9]+)(?!redacted\])(?:[\w-]+=["'\\]*)?[^\s,;"'\\]+/gi, `$1${R}`)],
-  // Elsewhere "Basic" and "Token" also start ordinary sentences ("Token expired"), so a short word
-  // of letters alone after them is left alone.
+  // Authorization schemes. "Basic" and "Token" also start ordinary sentences ("Token expired"), so a
+  // short word of letters alone after them is left alone. Lines with the word authorization do not
+  // get here with a value: redact cuts them.
   [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
   [/\b(Basic|Token)\s+(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
   // "key": "value" in JSON-ish text
@@ -81,12 +78,27 @@ export function redact(input, secrets = []) {
       if (secret.length >= MIN_SECRET_LENGTH) s = s.split(secret).join(R);
     }
   }
+  // A line with the word authorization ends at its first scheme: a credential can be printed there
+  // in more ways than a pattern can list. The rules read what comes before and after on its own, so
+  // that a quote left open by the cut does not reach into the next line.
+  let out = '';
+  let from = 0;
+  for (const { 0: line, index } of s.matchAll(/[^\r\n]+/g)) {
+    const scheme = /authorization/i.test(line) && /(Bearer|Basic|Token)[^]/i.exec(line);
+    if (!scheme) continue;
+    out += `${applyRules(s.slice(from, index + scheme.index))}${scheme[1]} ${R}`;
+    from = index + line.length;
+  }
+  return out + applyRules(s.slice(from));
+}
+
+/** @param {string} s */
+function applyRules(s) {
   for (const [re, rep] of RULES) s = s.replace(re, /** @type {any} */ (rep));
-  s = s.replace(B64, (m, pre, run) => {
+  return s.replace(B64, (m, pre, run) => {
     if (/[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run)) return `${pre}${R}`;
     return m;
   });
-  return s;
 }
 
 /**
