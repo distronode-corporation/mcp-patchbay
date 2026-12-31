@@ -241,6 +241,57 @@ test('CLI --write keeps a compact file compact, without a trailing newline it di
   ].join('\n'));
 });
 
+test('CLI --write refuses settings in a shared directory before backup or replacement', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  const original = '{"permissions":{"allow":["mcp__example__read"]}}\n';
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  fs.chmodSync(dir, 0o777);
+  t.after(() => fs.chmodSync(dir, 0o700));
+
+  const r = spawnSync(process.execPath, [CLI, 'rename-permissions', file, '--write'], { encoding: 'utf8', env: noConfig() });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /group- or world-writable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+});
+
+test('--write leaves settings alone that an editor saved after they were read', async (t) => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{"permissions":{"allow":["mcp__example__read"]}}\n', { mode: 0o600 });
+  const config = writeConfig(dir, { version: 1, servers: {} });
+  const edited = '{"permissions":{"allow":["mcp__example__read","Bash(ls)"]}}\n';
+  const err = [];
+  t.mock.method(process.stderr, 'write', (s) => { err.push(s); return true; });
+  // The backup is the first thing written after the settings were read: the editor saves just before it.
+  const open = fs.openSync;
+  const mocked = t.mock.method(fs, 'openSync', (p, ...rest) => {
+    if (String(p).includes('.bak-')) fs.writeFileSync(file, edited);
+    return open(p, ...rest);
+  });
+  assert.equal(await runRenamePermissions([file, '--write', '--config', config]), 1);
+  mocked.mock.restore();
+  assert.match(err.join(''), /^rename-permissions: refusing to write .*settings\.json: it changed in the meantime\n$/);
+  assert.equal(fs.readFileSync(file, 'utf8'), edited);
+});
+
+test('--write reports a backup that cannot be made in one line, and leaves the file as it was', async (t) => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  const original = '{"permissions":{"allow":["mcp__example__read"]}}\n';
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  const config = writeConfig(dir, { version: 1, servers: {} });
+  const err = [];
+  t.mock.method(process.stderr, 'write', (s) => { err.push(s); return true; });
+  const full = t.mock.method(fs, 'fsyncSync', () => { throw new Error('ENOSPC: no space left on device'); });
+  assert.equal(await runRenamePermissions([file, '--write', '--config', config]), 1);
+  full.mock.restore();
+  assert.deepEqual(err, ['rename-permissions: ENOSPC: no space left on device\n']);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['servers.json', 'settings.json']);
+});
+
 test('a config that fails to load for a reason other than its content is not reported as a config error', async (t) => {
   const dir = tmpdir();
   const file = path.join(dir, 'settings.json');

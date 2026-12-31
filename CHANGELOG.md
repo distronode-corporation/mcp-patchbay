@@ -6,6 +6,42 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- On Windows, the clean-up of servers left over from an earlier run uses only records in a folder
+  that is private to the current user. The patchbay makes its own folder private at startup, and
+  discards what was in it if it was not. If that is not possible it keeps no records, stops
+  nothing, and says so in its log. A record now also holds the process's creation time, so a
+  reused process id is not mistaken for a leftover.
+- `import` and `rename-permissions --write` check, on macOS and Linux, that nobody else can change
+  the file or replace it through one of the folders above it. If somebody can, the command stops,
+  changes nothing and says how to fix it. `~/.claude` can be such a folder on systems
+  where new folders are writable by your group. The backup holds exactly what was read, a
+  file that an editor saved in the meantime is left alone, and an
+  error while writing is one line instead of a stack trace.
+- The `examples/write-gate` hook, on POSIX, uses its state directory only when it is a real
+  directory that the current user owns and nobody else can write to, keeps it at mode 0700, and
+  writes session state through a new temporary file each time. Otherwise it asks every time, and
+  the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set.
+- A server whose tool list never ends no longer keeps `enable` waiting for up to 1,000 pages of 60
+  seconds each. The whole list gets 60 seconds, 5,000 tools and 8 Mi characters. Above that the
+  server fails to start with an error that says which, and one that is on already keeps the tools
+  it had.
+- A server whose tool list goes round in a circle of pages is asked for each page once, and the log
+  warns about it. The tools up to there are used, as they were for a server that repeats its last
+  page.
+- `doctor` gives a server's tool list 60 seconds, as a session does. For a remote server it waited
+  longer, and could report a server as good that then failed to start.
+- A server that announces a changed tool list every time it is asked for it is asked once a
+  second. It used to be asked again at once, without end.
+- One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
+
+### Changed
+
+- A message from a hosted server may be at most 9 MiB long. The limit was 64 Mi characters. A tool
+  call whose answer is longer fails with an error that says so, and the server stays on.
+- The report of a skipped tool shows at most 128 characters of its name.
+
 ## 0.2.0 - 2026-12-26
 
 This version holds fixes only. There is no new command or setting.

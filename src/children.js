@@ -29,7 +29,14 @@ import { VERSION } from './version.js';
 const IS_WINDOWS = process.platform === 'win32';
 export const AUTH_MARKER = 'Please authorize this client by visiting:';
 const URL_RE = /https?:\/\/[^\s'"<>]+/;
-const MAX_LINE = 64 * 1024 * 1024;
+/**
+ * The longest message a child may send, in bytes. A client built on the MCP SDK drops its
+ * connection to the patchbay, and with it every server, at 10 MiB; this stays below that.
+ */
+const MAX_LINE = 9 * 1024 * 1024;
+/** The most tools one server may list over all its pages, and the most text they may take as JSON. */
+export const MAX_TOOLS = 5000;
+export const MAX_TOOLS_TEXT = 8 * 1024 * 1024;
 const NOISE_LINE_MAX = 500;
 /** How much of each end of a discarded line is kept, to find the request it answers. */
 const EDGE = 200;
@@ -126,7 +133,7 @@ export class ChildProcessTransport {
    * @param {(raw: string) => void} [o.onStderrLine]
    * @param {(pid: number) => void} [o.onSpawn]
    * @param {(info: {code: number|null, signal: string|null}) => void} [o.onExit]
-   * @param {number} [o.maxLine] longest stdout line kept, in characters (default 64 MiB)
+   * @param {number} [o.maxLine] longest stdout line kept, in bytes (default 9 MiB)
    */
   constructor(o) {
     this.o = o;
@@ -229,17 +236,17 @@ export class ChildProcessTransport {
   /** @param {string} chunk */
   #onStdout(chunk) {
     this.outBuf += this.oversized ? this.#discard(this.oversized, chunk) : chunk;
-    if (this.outBuf.length > this.maxLine && !this.outBuf.includes('\n')) {
-      this.noise.push(`[discarded ${this.outBuf.length} bytes without a newline]`);
-      this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
-      this.outBuf = '';
-      return;
-    }
     let i;
     while ((i = this.outBuf.indexOf('\n')) !== -1) {
       const line = this.outBuf.slice(0, i).replace(/\r$/, '');
       this.outBuf = this.outBuf.slice(i + 1);
       if (!line.trim()) continue;
+      const bytes = Buffer.byteLength(line);
+      if (bytes > this.maxLine) {
+        this.noise.push(`[discarded a line of ${bytes} bytes]`);
+        this.#refuseAnswer(line.slice(0, EDGE), line.slice(-EDGE));
+        continue;
+      }
       let msg;
       try {
         msg = JSON.parse(line);
@@ -251,6 +258,13 @@ export class ChildProcessTransport {
       } else {
         this.noise.push(redact(line, this.o.secrets).slice(0, NOISE_LINE_MAX));
       }
+    }
+    // A character is at least one byte, so this is never too early; the exact size is only
+    // counted for a whole line.
+    if (this.outBuf.length > this.maxLine) {
+      this.noise.push(`[discarded a line of more than ${this.maxLine} bytes]`);
+      this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
+      this.outBuf = '';
     }
   }
 
@@ -264,8 +278,20 @@ export class ChildProcessTransport {
   }
 
   /**
-   * Drops the rest of a line that is too long. At its end, a request the line was the answer to
-   * gets an error instead: without one its call would wait for ever.
+   * A line was too long to read. If its ends show which request it answers, that request gets an
+   * error instead: without one its call would wait for ever.
+   * @param {string} head
+   * @param {string} tail
+   */
+  #refuseAnswer(head, tail) {
+    const id = ID_FIRST.exec(head) ?? (RESULT_FIRST.test(head) ? ID_LAST.exec(tail) : null);
+    if (!id) return;
+    const message = `the server sent an answer longer than ${this.maxLine} bytes, which was discarded`;
+    this.#deliver({ jsonrpc: '2.0', id: Number(id[1]), error: { code: ErrorCode.InternalError, message } });
+  }
+
+  /**
+   * Drops the rest of a line that is too long.
    * @param {{head: string, tail: string}} line
    * @param {string} chunk
    * @returns {string} what follows the line
@@ -275,11 +301,7 @@ export class ChildProcessTransport {
     line.tail = (line.tail + (end === -1 ? chunk : chunk.slice(0, end))).slice(-EDGE);
     if (end === -1) return '';
     this.oversized = null;
-    const id = ID_FIRST.exec(line.head) ?? (RESULT_FIRST.test(line.head) ? ID_LAST.exec(line.tail) : null);
-    if (id) {
-      const message = `the server sent an answer longer than ${this.maxLine} characters, which was discarded`;
-      this.#deliver({ jsonrpc: '2.0', id: Number(id[1]), error: { code: ErrorCode.InternalError, message } });
-    }
+    this.#refuseAnswer(line.head, line.tail);
     return chunk.slice(end + 1);
   }
 
@@ -365,6 +387,7 @@ export class Child extends EventEmitter {
     /** @type {string | undefined} */
     this.instructions = undefined;
     this.pendingUrlLines = 0;
+    this.cursorWarned = false;
     /** @type {ChildProcessTransport | null} */
     this.transport = null;
     /** @type {Client | null} */
@@ -491,26 +514,42 @@ export class Child extends EventEmitter {
   }
 
   /**
-   * Lists all tools, following nextCursor.
-   * @param {number} [timeoutMs]
+   * Lists all tools, following nextCursor. A server that never stops naming a next page, or lists
+   * far too much, is refused. One that names a page it was asked for already has listed what it
+   * has: the list ends there, with one warning.
+   * @param {number} [timeoutMs] for the whole list, not for each page
    * @returns {Promise<Array<Record<string, any>>>}
    */
   async listTools(timeoutMs = 60000) {
     const client = /** @type {Client} */ (this.client);
     const tools = [];
+    const deadline = Date.now() + timeoutMs;
+    const late = () => new Error(`the server's tool list did not end within ${timeoutMs / 1000} s`);
+    let text = 0;
+    /** @type {Set<string>} */
+    const asked = new Set();
     /** @type {string | undefined} */
     let cursor;
-    for (let page = 0; page < 1000; page++) {
+    for (;;) {
       const r = await client.request(
         { method: 'tools/list', params: cursor ? { cursor } : {} },
         LooseListToolsResultSchema,
-        { timeout: timeoutMs },
-      );
+        { timeout: Math.max(1, deadline - Date.now()) },
+      ).catch((e) => { throw e.code === ErrorCode.RequestTimeout ? late() : e; });
+      text += JSON.stringify(r).length;
+      if (text > MAX_TOOLS_TEXT) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_TEXT} characters`);
+      if (tools.length + r.tools.length > MAX_TOOLS) throw new Error(`the server lists more than ${MAX_TOOLS} tools`);
       tools.push(...r.tools);
-      if (!r.nextCursor || r.nextCursor === cursor) break;
+      if (!r.nextCursor) return tools;
+      if (asked.has(r.nextCursor)) {
+        if (!this.cursorWarned) this.o.log.warn(`${this.entry.name}: its tool list names a page it already gave as the next one; the list ends there, with ${tools.length} tools`);
+        this.cursorWarned = true;
+        return tools;
+      }
+      asked.add(r.nextCursor);
+      if (Date.now() >= deadline) throw late();
       cursor = r.nextCursor;
     }
-    return tools;
   }
 
   /**

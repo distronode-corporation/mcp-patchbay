@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeToolName, exposedName, mapTools, splitExposed, isValidSegment, CLIENT_PREFIX, MAX_CLIENT_NAME } from '../src/naming.js';
+import { sanitizeToolName, exposedName, mapTools, splitExposed, isValidSegment, CLIENT_PREFIX, MAX_CLIENT_NAME, MAX_REPORTED_TOOL_NAME } from '../src/naming.js';
 
 const tool = (name, extra = {}) => ({ name, inputSchema: { type: 'object' }, ...extra });
 
@@ -73,4 +73,13 @@ test('prefix alias is used as the segment and is never shortened', () => {
   assert.deepEqual(published.map((p) => p.exposed), [`${seg}__short`]);
   assert.equal(skipped.length, 1);
   assert.match(skipped[0].reason, /name too long/);
+});
+
+test('the report of a skipped tool cuts a very long name', () => {
+  const original = 'x'.repeat(MAX_REPORTED_TOOL_NAME + 1000);
+  const { published, skipped } = mapTools('srv', [tool(original)]);
+  assert.deepEqual(published, []);
+  assert.equal(skipped[0].tool.length, MAX_REPORTED_TOOL_NAME);
+  assert.ok(skipped[0].tool.endsWith('...'));
+  assert.ok(!skipped[0].reason.includes(original));
 });

@@ -10,6 +10,8 @@ import { ToolSchema } from '@modelcontextprotocol/sdk/types.js';
 export const CLIENT_PREFIX = 'mcp__patchbay__';
 /** Claude Code's limit on a full tool name. */
 export const MAX_CLIENT_NAME = 128;
+/** The longest tool name repeated in the report of a skipped tool. */
+export const MAX_REPORTED_TOOL_NAME = 128;
 export const SEPARATOR = '__';
 
 const SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -49,6 +51,12 @@ export function splitExposed(name) {
   return { segment: name.slice(0, i), tool };
 }
 
+/** @param {string} name */
+function reportedToolName(name) {
+  if (name.length <= MAX_REPORTED_TOOL_NAME) return name;
+  return `${name.slice(0, MAX_REPORTED_TOOL_NAME - 3)}...`;
+}
+
 /**
  * @typedef {{exposed: string, original: string, tool: Record<string, unknown>}} Published
  * @typedef {{tool: string, reason: string}} Skipped
@@ -71,26 +79,27 @@ export function mapTools(segment, tools) {
   const taken = new Map();
   for (const tool of tools) {
     const original = typeof tool?.name === 'string' ? tool.name : '';
+    const skip = (reason) => skipped.push({ tool: reportedToolName(original), reason });
     if (!original) {
-      skipped.push({ tool: original, reason: 'empty name' });
+      skip('empty name');
       continue;
     }
     if (!ToolSchema.safeParse(tool).success) {
-      skipped.push({ tool: original, reason: 'invalid tool definition' });
+      skip('invalid tool definition');
       continue;
     }
     if (tool.execution?.taskSupport === 'required') {
-      skipped.push({ tool: original, reason: 'requires task-augmented calls, which the patchbay does not support' });
+      skip('requires task-augmented calls, which the patchbay does not support');
       continue;
     }
     const exposed = exposedName(segment, original);
     if (CLIENT_PREFIX.length + exposed.length > MAX_CLIENT_NAME) {
-      skipped.push({ tool: original, reason: `name too long: ${CLIENT_PREFIX}${exposed} exceeds ${MAX_CLIENT_NAME} characters` });
+      skip(`name too long: exposed client name exceeds ${MAX_CLIENT_NAME} characters`);
       continue;
     }
     const clash = taken.get(exposed);
     if (clash !== undefined) {
-      skipped.push({ tool: original, reason: `name collides with ${clash} after sanitizing` });
+      skip(`name collides with ${clash} after sanitizing`);
       continue;
     }
     taken.set(exposed, original);

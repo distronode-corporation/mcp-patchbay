@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { CLI, IS_WINDOWS, tmpdir } from './helpers.js';
 import { loadConfig } from '../src/config.js';
+import { runImport as importInProcess } from '../src/import.js';
 
 const PROJECT = '/path/to/project';
 
@@ -110,6 +111,70 @@ test('import backs up an existing output file and keeps mode 0600', () => {
     assert.equal(fs.statSync(out).mode & 0o777, 0o600);
     assert.equal(fs.statSync(path.join(dir, backups[0])).mode & 0o777, 0o600);
   }
+});
+
+test('import refuses an output directory another local user can modify', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const sourceDir = tmpdir();
+  const outDir = tmpdir();
+  const from = path.join(sourceDir, 'claude.json');
+  const out = path.join(outDir, 'servers.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  fs.chmodSync(outDir, 0o777);
+  t.after(() => fs.chmodSync(outDir, 0o700));
+
+  const r = runImport(['--from', from, '--out', out]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /group- or world-writable/);
+  assert.equal(fs.existsSync(out), false);
+  assert.deepEqual(fs.readdirSync(outDir), []);
+});
+
+test('import creates a private output directory below a sticky one, such as /tmp', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const shared = tmpdir();
+  const from = path.join(tmpdir(), 'claude.json');
+  const out = path.join(shared, 'new-private-dir', 'servers.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  fs.chmodSync(shared, 0o1777);
+  t.after(() => fs.chmodSync(shared, 0o700));
+
+  const r = runImport(['--from', from, '--out', out]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.statSync(path.dirname(out)).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+
+  const direct = runImport(['--from', from, '--out', path.join(shared, 'servers.json')]);
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr, /shared with other users/);
+  assert.doesNotMatch(direct.stderr, /chmod/);
+  assert.deepEqual(fs.readdirSync(shared), ['new-private-dir']);
+});
+
+test('import leaves an output file alone that was saved after it was backed up', async (t) => {
+  const dir = tmpdir();
+  const from = path.join(dir, 'claude.json');
+  const out = path.join(dir, 'servers.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  fs.writeFileSync(out, 'old', { mode: 0o600 });
+  const err = [];
+  t.mock.method(process.stderr, 'write', (s) => { err.push(s); return true; });
+  const open = fs.openSync;
+  const mocked = t.mock.method(fs, 'openSync', (p, ...rest) => {
+    if (String(p).includes('.bak-')) fs.writeFileSync(out, 'editor');
+    return open(p, ...rest);
+  });
+  assert.equal(await importInProcess(['--from', from, '--out', out]), 1);
+  mocked.mock.restore();
+  assert.match(err.join(''), /^import: refusing to write .*servers\.json: it changed in the meantime\n$/);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'editor');
+});
+
+test('import reports a file it cannot write in one line', () => {
+  const dir = tmpdir();
+  const from = path.join(dir, 'claude.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  const r = runImport(['--from', from, '--out', path.join(from, 'servers.json')]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^import: [^\n]*claude\.json[^\n]*\n$/);
 });
 
 test('import fails clearly on a missing --from', () => {

@@ -37,8 +37,14 @@ permission rules. If you decline, it keeps asking.
    }
    ```
 
-Session state is kept in `$WRITE_GATE_STATE_DIR`, or by default in
-`<tmp>/write-gate-<uid>/`, as one small file per session (named by a hash of the session id).
+Session state is kept in `$WRITE_GATE_STATE_DIR`, or by default in `$XDG_RUNTIME_DIR/write-gate/`
+(POSIX, when that variable names a directory) or else `<tmp>/write-gate-<uid>/`, as one small file
+per session (named by a hash of the session id).
+On POSIX systems the hook uses that directory only when it is a real directory (not a symlink)
+that you own and nobody else can write to, and sets it to mode 0700. The same goes for
+`$XDG_RUNTIME_DIR`, whose mode it does not change. With any other directory
+nothing counts as approved: every matching call asks, and the question says why. If you set
+`$WRITE_GATE_STATE_DIR`, create its parent directory yourself, writable by nobody else.
 
 ## Tests
 

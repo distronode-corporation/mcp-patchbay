@@ -113,7 +113,7 @@ export async function runDoctor(argv, io = {}) {
     const budget = entry.kind === 'url' ? config.oauth.authTimeoutSeconds * 1000 + 60000 : STDIO_BUDGET_MS;
     try {
       await child.start(budget);
-      const tools = await child.listTools(budget);
+      const tools = await child.listTools(); // the time a session gives it, whatever the start may take
       out(`${name}: ok, ${tools.length} tool${tools.length === 1 ? '' : 's'}\n`);
     } catch (e) {
       failed++;

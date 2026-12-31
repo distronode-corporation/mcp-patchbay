@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote } from '../src/children.js';
+import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote, MAX_TOOLS, MAX_TOOLS_TEXT } from '../src/children.js';
 import { validateConfig } from '../src/config.js';
 import { createLogger } from '../src/log.js';
 import { POSIX_ONLY, ROOT, tmpdir } from './helpers.js';
@@ -81,7 +81,7 @@ test('a child that closes its stdin: writes fail with EPIPE, reported once throu
   }
 });
 
-test('stdout: blank lines are skipped, a long line with its newline is kept as noise, one without is discarded', async () => {
+test('stdout: blank lines are skipped, and a line over the limit is discarded, with or without its newline', async () => {
   const code = [
     'const w = (s) => new Promise((r) => process.stdout.write(s, () => setTimeout(r, 150)));',
     // Two unterminated writes: even if the first shares a read with the line before it, the
@@ -92,8 +92,22 @@ test('stdout: blank lines are skipped, a long line with its newline is kept as n
   await t.start();
   await until(() => t.closed);
   const noise = t.noise.lines(5);
-  assert.equal(noise[0], 'y'.repeat(300), 'the blank lines left nothing, the long line is kept');
-  assert.match(noise[1], /^\[discarded (300|600) bytes without a newline\]$/);
+  assert.deepEqual(noise, ['[discarded a line of 300 bytes]', '[discarded a line of more than 100 bytes]'], 'the blank lines left nothing');
+});
+
+test('stdout: the limit counts bytes, and an answer just over it is refused when it arrives in one piece too', async () => {
+  // 60 characters of two bytes each: under the limit in characters, over it in bytes.
+  const code = `process.stdout.write(${JSON.stringify([
+    `{"jsonrpc":"2.0","id":1,"result":{"text":"${'é'.repeat(60)}"}}`,
+    `{"jsonrpc":"2.0","id":2,"result":{"text":"${'e'.repeat(60)}"}}`,
+    '',
+  ].join('\n'))})`;
+  const t = nodeTransport(code, { maxLine: 120 });
+  const seen = [];
+  t.onmessage = (m) => seen.push(m.error?.message ?? m.id);
+  await t.start();
+  await until(() => t.closed);
+  assert.deepEqual(seen, ['the server sent an answer longer than 120 bytes, which was discarded', 2]);
 });
 
 test('stdout: an answer over the limit becomes an error for its request, wherever its id is', async () => {
@@ -129,7 +143,7 @@ test('stdout: an answer over the limit becomes an error for its request, whereve
   t.onmessage = (m) => seen.push(m);
   await t.start();
   await until(() => t.closed);
-  const error = { code: -32603, message: 'the server sent an answer longer than 100 characters, which was discarded' };
+  const error = { code: -32603, message: 'the server sent an answer longer than 100 bytes, which was discarded' };
   assert.deepEqual(seen, [
     ...[1, 2, 3, 7, 8].map((id) => ({ jsonrpc: '2.0', id, error })),
     { jsonrpc: '2.0', id: 9, result: {} },
@@ -206,6 +220,63 @@ test('listTools follows nextCursor across pages and stops on a cursor that repea
   t.after(() => looping.close());
   await looping.start(10000);
   assert.deepEqual((await looping.listTools(10000)).map((x) => x.name), ['a', 'b']);
+});
+
+test('listTools ends a list that comes back to a page it had, and warns once', async () => {
+  const cases = {
+    'the last page again': [{ 'a': 'p1', 'b': 'p1' }, ['a', 'b']],
+    'a cycle of two': [{ 'a': 'p1', 'b': 'p2', 'c': 'p1' }, ['a', 'b', 'c']],
+  };
+  for (const [what, [pages, want]] of Object.entries(cases)) {
+    const { child, lines } = childOf(scriptedEntry({}));
+    let asked = 0;
+    const names = Object.keys(pages);
+    child.client = /** @type {any} */ ({ request: async () => {
+      const name = names[asked++ % names.length];
+      return { tools: [{ name }], nextCursor: pages[name] };
+    } });
+    for (let i = 0; i < 2; i++) assert.deepEqual((await child.listTools(10000)).map((x) => x.name), want, what);
+    assert.equal(asked, 2 * names.length, `${what}: each page once per list`);
+    const warnings = lines.filter((l) => l.includes(' warn: '));
+    assert.equal(warnings.length, 1, what);
+    assert.match(warnings[0], new RegExp(`warn: scripted: its tool list names a page it already gave .* with ${want.length} tools`));
+  }
+});
+
+test('listTools refuses a list that does not end, or is far too long', async () => {
+  /** A child whose tools/list answers come from `page`, by page number. @param {(n: number) => any} page */
+  const answering = (page) => {
+    const { child } = childOf(scriptedEntry({}));
+    let asked = 0;
+    child.client = /** @type {any} */ ({ request: async () => { await new Promise((r) => setTimeout(r, 1)); return page(asked++); } });
+    return { list: (ms) => child.listTools(ms), asked: () => asked };
+  };
+  const tools = (n) => Array.from({ length: n }, (_, i) => ({ name: `t${i}`, inputSchema: { type: 'object' } }));
+
+  const endless = answering((n) => ({ tools: [], nextCursor: `page-${n}` }));
+  await assert.rejects(endless.list(100), { message: "the server's tool list did not end within 0.1 s" });
+
+  const many = answering((n) => ({ tools: tools(MAX_TOOLS / 5), nextCursor: `page-${n}` }));
+  await assert.rejects(many.list(20000), { message: 'the server lists more than 5000 tools' });
+  assert.equal(many.asked(), 6);
+  assert.equal((await answering((n) => ({ tools: tools(MAX_TOOLS / 5), ...(n < 4 ? { nextCursor: `page-${n}` } : {}) })).list(20000)).length, MAX_TOOLS);
+
+  const big = answering((n) => ({ tools: [{ name: 'a', description: 'x'.repeat(MAX_TOOLS_TEXT / 2) }], nextCursor: `page-${n}` }));
+  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 8388608 characters" });
+  assert.equal(big.asked(), 2);
+});
+
+test('listTools: a page that never comes is a list that did not end, and another error stays as it is', async (t) => {
+  const { child } = childOf(scriptedEntry({ SCRIPTED_PAGES: 'a', SCRIPTED_LIST_DELAY_MS: '5000' }));
+  t.after(() => child.close());
+  await child.start(10000);
+  await assert.rejects(child.listTools(200), { message: "the server's tool list did not end within 0.2 s" });
+
+  const { child: failing } = childOf(scriptedEntry({ SCRIPTED_PAGES: 'a', SCRIPTED_LIST_FAIL: '1' }));
+  t.after(() => failing.close());
+  await failing.start(10000);
+  await failing.listTools(10000);
+  await assert.rejects(failing.listTools(10000), /scripted: cannot list/);
 });
 
 test('requests the patchbay\'s client did not declare, or does not know, are refused as method not found', async (t) => {

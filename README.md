@@ -285,7 +285,9 @@ mcp-patchbay import --from ~/.claude.json --project /path/to/project --out ~/.co
   patchbay itself.
 - **Output.** It replaces the output file and does not merge with servers already in it. It
   backs up an existing output file to `<out>.bak-<timestamp>` first, so you can merge by hand. It writes the
-  file at mode 0600, and never prints env or header values.
+  file at mode 0600, and never prints env or header values. On macOS and Linux it stops if somebody
+  else could change that file or a folder above it, and says how to fix it. A new folder below `/tmp` is
+  fine; `/tmp` itself is not.
 
 Afterwards, remove the imported servers from Claude Code (`claude mcp remove <name>`), or they run
 twice: once directly and once through the patchbay.
@@ -314,7 +316,8 @@ file, it warns that prefixes are unknown and maps names as they are.
 
 It skips rules it cannot proxy: `mcp__claude-in-chrome__*`, `mcp__plugin_*`, `mcp__claude_ai_*`,
 rules with parentheses, and existing patchbay rules. It never adds a rule that would match
-`mcp__patchbay__enable_confirm`.
+`mcp__patchbay__enable_confirm`. With `--write` it makes the same check of the file and its folders
+as `import`.
 
 ### `doctor`
 
@@ -368,6 +371,11 @@ The full threat model is in [SECURITY-MODEL.md](SECURITY-MODEL.md). In short:
 
 - **Tools only.** v1 proxies tools. Resources, prompts, completions, logging and tasks of hosted
   servers are not available through the patchbay.
+- **Limits on what a server may send.** One message, such as the answer to a tool call, may be up to
+  9 MiB; a longer answer fails that call, and the server stays on. A server's whole tool list may
+  take 60 seconds and hold 5,000 tools and 8 Mi characters; above that the server does not start,
+  or keeps the tools it had. Clients built on the MCP SDK also stop at 10 MiB for the
+  list of all tools of all servers together.
 - **The patchbay must be registered as `patchbay`.** The 128-character rule and
   `rename-permissions` assume the client name prefix `mcp__patchbay__`.
 - **OAuth goes through mcp-remote.**
@@ -389,7 +397,9 @@ The full threat model is in [SECURITY-MODEL.md](SECURITY-MODEL.md). In short:
     process group to address, and killing the exited pid could hit a process that reused it.
   - `.cmd` shims such as `npx` cannot be spawned directly. Use
     `"command": "cmd", "args": ["/c", "npx", ...]`.
-  - Command-line checks for reaping use PowerShell (`Get-CimInstance`).
+  - Command-line checks for reaping use PowerShell (`Get-CimInstance`). PowerShell also makes the
+    pidfile folder private at startup, which takes a moment; if it cannot, leftovers of an earlier
+    run are not cleaned up, and the log says so.
   - The signal tests are skipped.
 - **Config changes need a restart** of the patchbay.
 

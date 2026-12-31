@@ -31,6 +31,8 @@ const CLIENT_READY_WAIT_MS = 30000;
 const ENABLE_INSTRUCTIONS_MAX = 2000;
 const SAMPLE_TOOLS = 10;
 const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true };
+/** The pause after a re-list. A server can announce a change every time it is asked for its tools. */
+const RELIST_PAUSE_MS = 1000;
 
 /**
  * @typedef {'off'|'starting'|'waiting-for-sign-in'|'on'|'failed'} State
@@ -41,7 +43,7 @@ const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true };
  *   inFlight: number, startPromise: Promise<{ok: boolean, error?: string}> | null,
  *   confirmPromise: Promise<{ok: boolean, message?: string}> | null,
  *   authUrls: Set<string>, urlElicitationId?: string, startAbort?: AbortController,
- *   relisting: boolean, relistAgain: boolean, lastNotify?: Promise<boolean>,
+ *   relisting: Child | null, relistAgain: boolean, lastNotify?: Promise<boolean>,
  *   restart: {promise: Promise<any>} | null
  * }} Slot
  */
@@ -77,7 +79,7 @@ export class Patchbay {
       /** @type {Slot} */
       const slot = {
         name, entry, state: 'off', child: null, published: [], skipped: [], inFlight: 0,
-        startPromise: null, confirmPromise: null, authUrls: new Set(), relisting: false, relistAgain: false,
+        startPromise: null, confirmPromise: null, authUrls: new Set(), relisting: null, relistAgain: false,
         restart: null,
       };
       this.slots.set(name, slot);
@@ -690,24 +692,26 @@ export class Patchbay {
    */
   async #relist(slot, child) {
     if (slot.child !== child || slot.state !== 'on') return;
-    if (slot.relisting) {
+    if (slot.relisting === child) {
       slot.relistAgain = true;
       return;
     }
-    slot.relisting = true;
-    try {
-      do {
-        slot.relistAgain = false;
+    slot.relisting = child;
+    do {
+      slot.relistAgain = false;
+      try {
         const tools = await child.listTools();
-        if (slot.child !== child || slot.state !== 'on') return;
+        if (slot.child !== child) break;
         this.#publish(slot, tools);
         this.notifyToolsChanged();
-      } while (slot.relistAgain);
-    } catch (e) {
-      this.log.warn(`${slot.name}: re-listing tools failed: ${/** @type {Error} */ (e).message}`, child.secrets);
-    } finally {
-      slot.relisting = false;
-    }
+      } catch (e) {
+        this.log.warn(`${slot.name}: re-listing tools failed: ${/** @type {Error} */ (e).message}`, child.secrets);
+      }
+      // After a failure too: a server can announce a change with every error.
+      await new Promise((r) => { setTimeout(r, RELIST_PAUSE_MS).unref(); });
+    } while (slot.relistAgain && slot.child === child);
+    // A restart in the meantime has its own child, and maybe its own re-list.
+    if (slot.relisting === child) slot.relisting = null;
   }
 
   /** Handlers for requests a child sends to us. @param {Slot} slot */

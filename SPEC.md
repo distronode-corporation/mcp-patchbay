@@ -217,7 +217,8 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
   `__` is always the separator, even when the tool name itself contains `__` or starts with `_`
   (for example `files___hidden` is segment `files` and tool `_hidden`).
 - If `"mcp__patchbay__".length + exposed.length > 128`, the tool is skipped and reported in
-  `skippedTools` with reason `name too long`. The segment is never shortened.
+  `skippedTools` with reason `name too long`. The segment is never shortened. `skippedTools` shows
+  at most 128 characters of a tool's name.
 - Empty tool names are skipped as `empty name`.
 - If two tools of one child sanitize to the same name, the first one listed wins and the others
   are skipped as `name collides with <original>`.
@@ -277,7 +278,7 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
 | `elicitation/create` | Registered only if the client declared `elicitation`. Forwarded to the client with **[resolved]** the message prefixed `[<server>] `, so the person can tell which server is asking and a child cannot pass its prompt off as the patchbay's own confirmation. The answer is returned as it is, with no timeout beyond cancellation. |
 | `sampling/createMessage` | Refused through the child client's `fallbackRequestHandler`: `McpError(-32601, "mcp-patchbay does not forward sampling/createMessage; sampling is not available to hosted servers")`. |
 | anything else | `-32601 Method not found`. |
-| `notifications/tools/list_changed` | Re-list, rebuild the map, publish, and send our own `list_changed`. Re-lists are serialised and coalesced. |
+| `notifications/tools/list_changed` | Re-list, rebuild the map, publish, and send our own `list_changed`. Re-lists are serialised and coalesced, with a pause of 1 s after each, so a server that announces a change on every listing is asked once a second. If a re-list fails, the server keeps the tools it had, and the log says why. |
 | `notifications/elicitation/complete` | Forwarded to the client if the client declared URL elicitation. |
 | `notifications/progress`, `notifications/cancelled` | Handled by the SDK as described in §5.2. |
 
@@ -342,10 +343,11 @@ becomes `?[redacted]`).
 - stdout is split on `\n`, and a trailing `\r` is dropped. A line is delivered only if
   `JSON.parse` succeeds **and** `JSONRPCMessageSchema.safeParse` succeeds; the **original** object
   is then passed on. Any other line goes to the "noise" ring buffer (20 lines, redacted, each cut
-  to 500 chars) and nothing else happens. A line that grows past 64 Mi
-  characters without ending is discarded. If its start or its end shows which request it was the
-  answer to, that request gets an error once the line ends; otherwise the buffer only notes the
-  discarded line.
+  to 500 chars) and nothing else happens. A line of more than 9 MiB is
+  discarded. If its start or its end shows which request it was the
+  answer to, that request gets the error `the server sent an answer longer than 9437184 bytes,
+  which was discarded` once the line ends; otherwise the buffer only notes the discarded line. The
+  limit stays below 10 MiB, where a client built on the SDK (1.32.2) drops its connection.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown.
@@ -390,8 +392,16 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
                 failed
 ```
 
-- stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`. A
-  configured `cwd` that does not exist fails the start with a clear message, before spawning.
+- stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`, all its pages
+  together. A configured `cwd` that does not exist fails the start with a clear message, before
+  spawning.
+- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 8 Mi characters
+  as JSON; each page is also one message, with the limit of §7.1. Above a limit the list is
+  refused as a whole: the server fails to start, or on a re-list keeps the tools it had.
+  The errors are `the server's tool list did not end within 60 s`, `the server lists more than 5000
+  tools` and `the server's tool list is longer than 8388608 characters`. If a page names as the next
+  one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
+  there: the tools up to then are used, and the log warns once per started server, with its name.
 - `lastError` is a redacted one-line message, plus the last stderr line when there is one.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
@@ -449,20 +459,29 @@ browser itself (not after three unanswered sign-ins, or right after another one)
 
 - **Pidfiles**: one per child, in the directory `${XDG_RUNTIME_DIR || os.tmpdir()}/mcp-patchbay-<uid>/`.
   `<uid>` is `process.getuid()`, or the sanitised user name on Windows. The directory is created
-  at 0700. If it exists but is not a directory owned by us, pidfiles are disabled with a warning
-  (protection against symlinks in a shared tmp). The file is `<ownerPid>-<childPid>.json` and
+  at 0700 on POSIX. If it exists but is not a directory owned by us, pidfiles are disabled with a
+  warning (protection against symlinks in a shared tmp). On Windows its access list is replaced by
+  one inheritable full-control entry for the current user, and no parent may be a link or let
+  another user delete its subdirectories (the user, SYSTEM, Administrators and TrustedInstaller
+  may). What is in a directory that was not private before is discarded. If the directory cannot be
+  made private, pidfiles are disabled with a warning. This check waits for PowerShell, so it runs
+  only at startup: when the directory is prepared, and again before a leftover is killed.
+  The file is `<ownerPid>-<childPid>.json` and
   contains `{v:2, owner, pid, cmd: sha256(command line as the OS reports it), start?, created}`.
-  `start` is the process start time (Linux, field 22 of `/proc/<pid>/stat`). No args are stored,
-  only their hash. A pidfile is removed only once the child's exit has been observed (by the
+  `start` is the process start time (Linux: field 22 of `/proc/<pid>/stat`; Windows: the creation
+  time). No args are stored, only their hash. A file that is already there is not replaced unless
+  this process wrote it. A pidfile is removed only once the child's exit has been observed (by the
   patchbay, by the shutdown helper, or by a later reaper).
-- **Reaping** at startup: for each pidfile whose owner pid is not alive, if the child pid is alive
-  **and** the hash of its current command line equals `cmd` **and** (Linux) its start time equals
-  `start` **and** (POSIX) it still leads its own process group, the patchbay kills the tree (POSIX
-  `kill(-pid, SIGTERM)` and never the bare pid, Windows `taskkill /T /F /PID`). On Linux a
-  pidfile without `start` (from 0.1.0) is not trusted. The process group is read from
+- **Reaping** at startup: a pidfile whose `owner` and `pid` differ from its file name is skipped.
+  For each other pidfile whose owner pid is not alive, if the child pid is alive
+  **and** the hash of its current command line equals `cmd` **and** (Linux and Windows) its start
+  time equals `start` **and** (POSIX) it still leads its own process group, the patchbay kills the
+  tree (POSIX `kill(-pid, SIGTERM)` and never the bare pid, Windows `taskkill /T /F /PID`). On
+  Linux and Windows a pidfile without `start` is not trusted. The process group is read from
   `/proc/<pid>/stat` on Linux and from `ps -o pgid=` elsewhere. If after 1 s the same process is still
-  there, it sends SIGKILL to the group, and then removes the pidfile. Otherwise the pidfile is
-  removed at once. Pidfiles of live owners are left alone (another session is running). Command lines are read from
+  there, POSIX sends SIGKILL to the group, and then removes the pidfile; Windows removes the
+  pidfile if the process is gone and else leaves it for the next start. A pidfile that does not
+  describe a leftover is removed at once. Pidfiles of live owners are left alone (another session is running). Command lines are read from
   `/proc/<pid>/cmdline` on Linux, `ps -ww -o command= -p` on other POSIX systems, and PowerShell
   `Get-CimInstance Win32_Process` on Windows.
 - **Shutdown** on SIGINT, SIGTERM, SIGHUP (POSIX), SIGBREAK (Windows), stdin `end`/`close`, or
@@ -502,8 +521,16 @@ mcp-patchbay --help | --version
     `autostart.default` is `[]`, because the brief gives no rule for it.
   - The output defaults to the default config path. An existing file is first copied to
     `<out>.bak-<UTC timestamp>` (mode 0600).
+  - Before anything is written, on POSIX, the output (and the file behind a symlink) must be a
+    regular file that is owned by the user or root and not group- or world-writable, and so must be
+    every directory above it. A sticky one such as `/tmp` is accepted when the next one down is the
+    user's or root's, or is created now (each at 0700, and checked before the next). Otherwise the command
+    exits 1 and names the path and the `chmod` that fixes it, or, for a sticky directory, says to
+    use another one. This is stricter than §2.1, which looks only at the directory that holds the file. A
+    dangling symlink is refused. Windows has no such modes, and only the "regular file" rule holds.
   - The file is written at mode 0600 (and the dir at 0700 if created), through a temp file and a
-    rename. The output is checked by the same validator as the config.
+    rename. Just before the rename the file is compared with what was read for the backup; if it
+    was replaced or edited since, or created, it is left alone and the command exits 1. The output is checked by the same validator as the config.
   - It writes `confirmVia: "host"` (§3.3), because the source is a Claude Code config and
     Claude Code asks the person before every tool call it has no rule for.
   - It prints names, policies, kinds and skips, but never env or header values.
@@ -519,7 +546,7 @@ mcp-patchbay --help | --version
     code. A missing file is reported and skipped. It never quotes a settings file's text.
   - `--no-start` stops here. Otherwise, for each `allow` server, or every
   non-`deny` server with `--all`, it starts the server with a 60 s budget (the auth timeout + 60 s
-  for `url`), prints `name: ok, N tools` or `name: failed: <first error, redacted>`, then stops it.
+  for `url`), lists its tools within the 60 s of §7.3, prints `name: ok, N tools` or `name: failed: <first error, redacted>`, then stops it.
   It exits 1 if any server failed or any warning was printed.
 - **rename-permissions**: for each list in `permissions.allow`, `ask` and `deny`:
   - `mcp__X__tool` adds `mcp__patchbay__<seg(X)>__tool`, and `mcp__X` adds
@@ -534,13 +561,18 @@ mcp-patchbay --help | --version
     or `mcp__patchbay__*`, contain `(`, have an invalid server segment, or would be longer than 128.
   - It never removes or reorders rules, and adds no duplicates. It never adds a rule that
     matches `mcp__patchbay__enable_confirm` (none can be formed, and a guard skips one if it were).
-  - Without `--write` it is a dry run that prints a diff. With `--write` it copies the file to
-    `<file>.bak-<ts>` and then writes atomically with the same mode.
+  - Without `--write` it is a dry run that prints a diff. With `--write` the file must pass the
+    same checks as `import`'s output; what was read is saved as `<file>.bak-<ts>`, and the new
+    content is written atomically with the same mode, unless the file has changed since it was read.
 
 ## 11. Known limits (v1)
 
 - Tools only.
 - No `logging` forwarding.
+- The patchbay sends the client all published tools in one answer. A client built on the SDK drops
+  its connection when that answer is longer than 10 MiB, which the limits of §7 (9 MiB for one
+  message, 8 Mi characters for one server's list) do not rule out: several servers together can
+  pass it, and so can one whose list has many characters of more than one byte.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.
