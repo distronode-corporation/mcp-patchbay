@@ -11,6 +11,9 @@ const R = '[redacted]';
 /** Minimum length for an exact-match secret (entry env values, args, header values). */
 export const MIN_SECRET_LENGTH = 6;
 
+/** Splits a text into its lines, with the line ends between them. */
+const LINE_END = /(\r\n|\r|\n)/;
+
 const SECRET_KEY = '(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|api[_-]?key|apikey|authorization|cookie|session(?:[_-]?id)?)';
 
 /** @type {Array<[RegExp, string | ((...m: string[]) => string)]>} */
@@ -23,9 +26,9 @@ const RULES = [
   [/\b((?:https?|wss?|ftp|file):\/\/[^\s?#'"<>]*)(\?[^\s#'"<>]*)?/gi, (m, url, query) => (query ? `${url}?${R}` : m)],
   // Authorization schemes. "Basic" and "Token" also start ordinary sentences ("Token expired"), so a
   // short word of letters alone after them is left alone. Lines with the word authorization do not
-  // get here with a value: redact cuts them.
-  [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
-  [/\b(Basic|Token)\s+(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
+  // get here with a value: redact cuts them. The space is kept, because it can be a line end.
+  [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
+  [/\b((?:Basic|Token)\s+)(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
   // "key": "value" in JSON-ish text
   [new RegExp(`("${SECRET_KEY}"\\s*:\\s*")[^"]*(")`, 'gi'), `$1${R}$2`],
   // key=value / key: value
@@ -80,35 +83,28 @@ export function redact(input, secrets = []) {
   }
   // A line with the word authorization ends at its first scheme: a credential can be printed there
   // in more ways than a pattern can list. A cut can take away what a rule needs to see a secret,
-  // such as its closing quote. So what is left on either side of it is kept only as the rules alone
-  // show it, in the same order.
+  // such as its closing quote. So the line keeps only what the rules alone show at its start. That
+  // goes for the name of the scheme too, and only as a word by itself: it can be the beginning of a
+  // value.
   const visible = applyRules(s);
-  let at = 0;
-  /** @param {string} part @returns {string | undefined} */
-  const shown = (part) => {
-    const text = applyRules(part);
-    const found = visible.indexOf(text, at);
-    if (found === -1) return undefined;
-    at = found + text.length;
-    return text;
-  };
-  let out = '';
-  let from = 0;
-  for (const { 0: line, index } of s.matchAll(/[^\r\n]+/g)) {
-    const scheme = /authorization/i.test(line) && /(Bearer|Basic|Token)[^]/i.exec(line);
+  const lines = s.split(LINE_END);
+  /** @type {string[] | undefined} */
+  let safe;
+  for (let i = 0; i < lines.length; i += 2) {
+    const scheme = /authorization/i.test(lines[i]) && /(Bearer|Basic|Token)([^])/i.exec(lines[i]);
     if (!scheme) continue;
-    const before = s.slice(from, index + scheme.index);
-    const text = shown(before);
-    if (text === undefined) {
-      out += `${shown(s.slice(from, index)) ?? ''}${R}`; // the lines before this one, if they can stay
+    safe ??= visible.split(LINE_END);
+    // A secret of several lines was hidden: which line is which is no longer known.
+    if (safe.length !== lines.length) return R;
+    const before = applyRules(lines[i].slice(0, scheme.index));
+    if (safe[i].startsWith(before)) {
+      const named = !/[\w-]/.test(scheme[2]) && safe[i].startsWith(scheme[1], before.length);
+      safe[i] = `${before}${named ? `${scheme[1]} ` : ''}${R}`;
     } else {
-      // The name right after the header's is no secret; elsewhere it may be a part of one.
-      const named = /authorization[^a-z0-9]*$/i.test(text) || visible.startsWith(scheme[1], at);
-      out += `${text}${named ? `${scheme[1]} ` : ''}${R}`;
+      safe[i] = R;
     }
-    from = index + line.length;
   }
-  return from ? out + (shown(s.slice(from)) ?? R) : visible;
+  return safe ? safe.join('') : visible;
 }
 
 /** The rules alone, without the cut of redact. @param {string} s */

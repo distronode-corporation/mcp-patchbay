@@ -49,7 +49,7 @@ All notable changes to this project are documented here. The format follows
   were refused as not valid JSON.
 - Messages such as `Token expired` and `Basic authentication failed` are no longer shown as
   `Token [redacted]` and `Basic [redacted] failed`. A line with the word `authorization` now ends
-  after its first `Bearer`, `Basic` or `Token`, with `[redacted]`.
+  at its first `Bearer`, `Basic` or `Token`, with `[redacted]`.
 - One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
 
 ### Changed

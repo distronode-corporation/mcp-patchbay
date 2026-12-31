@@ -61,7 +61,9 @@ test('a line with the word authorization ends at its first scheme, however it is
   };
   for (const scheme of ['Token', 'token', 'Basic', 'BASIC', 'Bearer', 'bearer']) {
     for (const [form, [before, after]] of Object.entries(forms)) {
-      const want = `${before}${scheme} [redacted]`;
+      // The name goes where the rules alone hide it, as the value of a key they know.
+      const value = form === 'quoted' || (/^token$/i.test(scheme) && ['plain', 'more after it', 'parameter', 'parameter with spaces'].includes(form));
+      const want = `${before}${value ? '' : `${scheme} `}[redacted]`;
       assert.equal(redact(before + scheme + after), want, form);
       assert.equal(redact(want), want, `${form}, a second time`);
       for (const end of ['\n', '\r\n']) {
@@ -70,7 +72,7 @@ test('a line with the word authorization ends at its first scheme, however it is
       }
     }
   }
-  assert.equal(redact('"Authorization": "Token abcdefgh",\n"password": "hunter"'), '"Authorization": "Token [redacted]\n"password": "[redacted]"', 'and read by the other rules');
+  assert.equal(redact('"Authorization": "Token abcdefgh",\n"password": "hunter"'), '"Authorization": "[redacted]\n"password": "[redacted]"', 'and read by the other rules');
   assert.equal(redact('password=hunter authorization: Token'), 'password=[redacted] authorization: [redacted]', 'nothing after the scheme');
 });
 
@@ -78,14 +80,14 @@ test('a cut never shows more than the rules alone', () => {
   const cases = [
     // The cut would take the closing quote away from the rule that hides the password.
     ['{"password":"orchard-token-value","Authorization":"Basic example"}', '[redacted]'],
-    ['{"Authorization":"Basic example","password":"orchard-token-value"}', '{"Authorization":"Basic [redacted]'],
+    ['{"Authorization":"Basic example","password":"orchard-token-value"}', '{"Authorization":"[redacted]'],
     // The rules do not know single quotes: what they show stays.
-    ["{'password':'orchard-token-value','Authorization':'Basic example'}", "{'password':'orchard-token [redacted]"],
+    ["{'password':'orchard-token-value','Authorization':'Basic example'}", "{'password':'orchard-[redacted]"],
     ["{'Authorization':'Basic example','password':'orchard-token-value'}", "{'Authorization':'Basic [redacted]"],
     // Only the line itself is lost.
     ['starting\n{"password":"orchard-token-value","Authorization":"Basic example"}\ndone', 'starting\n[redacted]\ndone'],
     // A secret that goes on in the next line.
-    ['{"secret":"one authorization token two\nthree"}', '[redacted][redacted]'],
+    ['{"secret":"one authorization token two\nthree"}', '[redacted]'],
     ['https://user:token-value@mcp.example.com/authorization', '[redacted]'],
     ['password=tokenvalue for authorization', 'password=[redacted]'],
     // A sentence keeps its beginning.
@@ -95,27 +97,64 @@ test('a cut never shows more than the rules alone', () => {
   for (const [input, want] of cases) assert.equal(redact(input), want, input);
 });
 
-test('every visible part of a redacted text is visible with the rules alone too, in the same order', () => {
-  const words = ['authorization', 'Authorization: ', '"Authorization":"', "'authorization': '", 'Token ', 'basic ', 'Bearer x', '"password":"', '"token": "', 'secret=', '"', "'", '",', '\\"', ' ', '\n', '\r\n', 'orchard-', 'plum', 'https://user:', '@mcp.example.com/', '?key=', 'Orchard1'.repeat(6), '{', '}'];
+test('every visible part of a redacted line is visible in that line with the rules alone too', () => {
+  const words = ['authorization', 'Authorization: ', '"Authorization":"', "'authorization': '", 'Token ', 'Token', 'basic ', 'Basic', 'Bearer x', 'Bearer', '"password":"', '"token": "', 'secret=', '"', "'", '",', '\\"', ' ', '\n', '\r\n', 'orchard-', 'plum', 'https://user:', '@mcp.example.com/', '?key=', 'Orchard1'.repeat(6), '{', '}'];
   // A fixed pseudo-random sequence, so that a failure can be repeated.
   let seed = 42;
   const next = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
   let cut = 0;
+  let whole = 0;
   for (let i = 0; i < 20000; i++) {
     const text = Array.from({ length: 2 + next(12) }, () => words[next(words.length)]).join('');
-    const alone = applyRules(text);
-    const result = redact(text);
-    if (result !== alone) cut++;
-    let at = 0;
-    for (const part of result.split('[redacted]')) {
-      // The name of the scheme right after the header's name is the one thing that is added.
-      const own = part.replace(/(authorization[^a-z0-9]*)(?:bearer|basic|token) $/i, '$1');
-      const found = [part, part.trimEnd(), own].map((p) => alone.indexOf(p, at)).find((p) => p !== -1);
-      assert.notEqual(found, undefined, `${JSON.stringify(part)} of ${JSON.stringify(text)}, alone ${JSON.stringify(alone)}`);
-      at = /** @type {number} */ (found);
+    const alone = applyRules(text).split(/\r\n|\r|\n/);
+    const result = redact(text).split(/\r\n|\r|\n/);
+    const about = `${JSON.stringify(text)}, alone ${JSON.stringify(alone)}, result ${JSON.stringify(result)}`;
+    if (result.length === 1 && result[0] === '[redacted]') { whole++; continue; }
+    assert.equal(result.length, alone.length, about);
+    for (const [n, line] of result.entries()) {
+      if (line === alone[n]) continue;
+      cut++;
+      let at = 0;
+      for (const part of line.split('[redacted]')) {
+        // A space may stand between the name of the scheme and [redacted].
+        const found = [part, part.trimEnd()].map((p) => alone[n].indexOf(p, at)).find((p) => p !== -1);
+        assert.notEqual(found, undefined, about);
+        at = /** @type {number} */ (found);
+      }
     }
   }
-  assert.ok(cut > 2000, `${cut} texts were cut`);
+  assert.ok(cut > 2000, `${cut} lines were cut`);
+  assert.ok(whole < 2000, `${whole} texts were hidden whole`);
+});
+
+test('a value that starts like a scheme is hidden from its first letter', () => {
+  for (const scheme of ['Token', 'Basic', 'Bearer', 'token']) {
+    for (const [before, after] of [['Authorization: ', ''], ['authorization=', ''], ['{"Authorization":"', '"}'], ["{'authorization': '", "'}"], ['sent authorization ', ' today']]) {
+      for (const rest of ['Orchard42', '-orchard', '_42']) {
+        assert.equal(redact(`${before}${scheme}${rest}${after}`), `${before}[redacted]`);
+      }
+    }
+  }
+});
+
+test('what one line shows does not count for another line with the same beginning', () => {
+  // The rules hide the password of the first line only: the second has no closing quote.
+  const open = '{"password":"orchard for authorization ';
+  assert.equal(redact(`${open}token x"}\n${open}`), `[redacted]\n${open}`);
+  assert.equal(redact(`${open}token x"}\n${open}token y"}\nready`), '[redacted]\n[redacted]\nready');
+  assert.equal(redact('authorization: Bearer x\nauthorization: Bearer y'), 'authorization: Bearer [redacted]\nauthorization: Bearer [redacted]');
+});
+
+test('ordinary messages of several lines keep their lines', () => {
+  const stack = '\n    at verify (/app/server.js:10:5)\n    at main (/app/server.js:20:3)';
+  const rest = '\n    [redacted] verify (/app/server.js:10:5)\n    at main (/app/server.js:20:3)';
+  assert.equal(redact(`Error: Invalid authorization token${stack}`), `Error: Invalid authorization token${stack}`);
+  assert.equal(redact(`Error: Unsupported token type: Bearer${stack}`), `Error: Unsupported token type: Bearer${rest}`);
+  assert.equal(redact(`Error: authorization must be Basic or Bearer${stack}`), `Error: authorization must be Basic [redacted]${rest}`);
+  const json = (password, scheme) => JSON.stringify({ error: 'unauthorized', password, headers: { Authorization: scheme }, status: 401 }, null, 2);
+  assert.equal(redact(json('orchard', 'Bearer x')), json('[redacted]', '[redacted]').replace('"[redacted]"\n  }', '"[redacted]\n  }'));
+  // Without a line to cut, a secret of several lines costs only itself.
+  assert.equal(redact('{\n  "secret": "one\ntwo",\n  "status": 401\n}'), '{\n  "secret": "[redacted]",\n  "status": 401\n}');
 });
 
 test('ordinary text and absolute paths survive', () => {
@@ -184,6 +223,20 @@ test('redaction stays linear on long runs that look like the start of a url', ()
     assert.ok(Date.now() - t < 3000, `${s.slice(0, 8)}... took ${Date.now() - t} ms`);
   }
   assert.equal(redact('see https://h.example/p?key=abc and http://h.example/q'), `see https://h.example/p?[redacted] and http://h.example/q`);
+});
+
+test('the time redaction takes grows with the length of the text, not with its square', () => {
+  const time = (s) => { const t = performance.now(); redact(s); return performance.now() - t; };
+  for (const line of ['"password":"x authorization token y"\n', 'authorization Token x\n', 'authorization: Bearer\n']) {
+    const short = line.repeat(4000);
+    const long = line.repeat(32000);
+    time(short); // warm up
+    // 8 times the length: about 8 when linear, about 64 when quadratic. Another process can disturb
+    // a round, so one good round is enough; a quadratic search has none.
+    const ratios = [];
+    do ratios.push(time(long) / time(short)); while (ratios.at(-1) >= 24 && ratios.length < 10);
+    assert.ok(ratios.at(-1) < 24, `${JSON.stringify(line)}: ${ratios.map((r) => r.toFixed(1)).join(', ')} times as long`);
+  }
 });
 
 test('a long base64-shaped run without upper case, lower case and digits all present survives', () => {

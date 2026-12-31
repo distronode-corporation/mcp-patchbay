@@ -309,10 +309,12 @@ error messages re-thrown from children. In order:
 3. URL query strings: `?…` up to whitespace, a quote or `#` → `?[redacted]`.
 4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` and `Token <x>` likewise, except where `<x>` is a
    word of at most 15 letters, lower case after the first (`Token expired`). A line with the word
-   `authorization` is cut instead: everything after its first `Bearer`, `Basic` or `Token`, to the
-   end of the line, becomes one `[redacted]`. Case does not matter there. The other steps read what
-   comes before and after such a cut separately. Such a part stays only as those steps show it in
-   the uncut text; otherwise the line, or the part after the cut, becomes `[redacted]` as well.
+   `authorization` is cut instead: everything from its first `Bearer`, `Basic` or `Token`, to the
+   end of the line, becomes one `[redacted]`. Case does not matter there. The name of the scheme
+   stays where it is a word by itself and the other steps show it in the uncut line. What comes
+   before it stays if the other steps show the uncut line with the same beginning; otherwise the
+   whole line becomes `[redacted]`. If they hid a value that goes over several lines, a text with
+   such a cut becomes `[redacted]` as a whole.
 5. `key=value` and `"key": "value"` where key matches
    `token|secret|password|passwd|api[_-]?key|authorization|cookie|session`.
 6. Known prefixes: `sk-…`, `sk_live_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`,
