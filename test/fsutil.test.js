@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { IS_WINDOWS, ROOT, tmpdir } from './helpers.js';
-import { backup, stamp, writeAtomic } from '../src/fsutil.js';
+import { RewriteError, backup, ensureDirectory, readForRewrite, stamp, writeAtomic } from '../src/fsutil.js';
 
 test('writeAtomic writes through a symlink and leaves the link in place', { skip: IS_WINDOWS && 'creating a symlink needs extra privileges on Windows' }, () => {
   const dir = tmpdir();
@@ -24,13 +24,52 @@ test('writeAtomic writes through a symlink and leaves the link in place', { skip
   assert.deepEqual(fs.readdirSync(dir).sort(), ['link.json', 'real.json']);
 });
 
-test('writeAtomic removes its temp file when the write fails', () => {
+test('rewrite helpers refuse a directory another local user can replace files in', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
   const dir = tmpdir();
-  const target = path.join(dir, 'busy');
-  fs.mkdirSync(target);
-  fs.writeFileSync(path.join(target, 'x'), 'x'); // a non-empty directory cannot be renamed over
-  assert.throws(() => writeAtomic(target, 'content', 0o600));
-  assert.deepEqual(fs.readdirSync(dir), ['busy']);
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{}\n', { mode: 0o600 });
+  fs.chmodSync(dir, 0o777);
+  t.after(() => fs.chmodSync(dir, 0o700));
+
+  for (const rewrite of [
+    () => readForRewrite(file),
+    () => backup(file),
+    () => writeAtomic(file, '{"changed":true}\n', 0o600),
+  ]) {
+    assert.throws(rewrite, (e) => e instanceof RewriteError && /group- or world-writable/.test(e.message));
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), '{}\n');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+});
+
+test('writeAtomic refuses a symlink whose target directory is shared', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const linkDir = tmpdir();
+  const targetDir = tmpdir();
+  const target = path.join(targetDir, 'real.json');
+  const link = path.join(linkDir, 'link.json');
+  fs.writeFileSync(target, '{}\n', { mode: 0o600 });
+  fs.symlinkSync(target, link);
+  fs.chmodSync(targetDir, 0o777);
+  t.after(() => fs.chmodSync(targetDir, 0o700));
+
+  assert.throws(
+    () => writeAtomic(link, '{"changed":true}\n', 0o600),
+    (e) => e instanceof RewriteError && /group- or world-writable/.test(e.message),
+  );
+  assert.equal(fs.readFileSync(target, 'utf8'), '{}\n');
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+});
+
+test('writeAtomic removes its temp file when the rename fails, and reports that failure', (t) => {
+  const { dir, file } = settingsFile();
+  const busy = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  t.mock.method(fs, 'renameSync', () => { throw busy; });
+  assert.throws(() => writeAtomic(file, 'content', 0o600), (e) => e === busy);
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+  const rm = t.mock.method(fs, 'rmSync', () => { throw new Error('EACCES'); });
+  assert.throws(() => writeAtomic(file, 'content', 0o600), (e) => e === busy, 'not the failure to clean up');
+  rm.mock.restore();
+  assert.equal(fs.readFileSync(file, 'utf8'), '{}\n');
 });
 
 test('writeAtomic never replaces the file with part of the content when the disk takes only part of it', { skip: IS_WINDOWS && 'needs a POSIX file size limit' }, () => {
@@ -69,15 +108,108 @@ test('backup never overwrites an earlier backup made in the same millisecond', (
 
 test('writeAtomic reports the write\'s own error even when removing its temp file fails too', () => {
   const dir = tmpdir();
-  const target = path.join(dir, 'busy');
-  fs.mkdirSync(target);
-  fs.writeFileSync(path.join(target, 'x'), 'x');
+  const target = path.join(dir, 'settings.json');
+  fs.writeFileSync(target, '{}\n');
+  const writeError = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  const write = mock.method(fs, 'writeFileSync', () => { throw writeError; });
   const rm = mock.method(fs, 'rmSync', () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); });
   try {
-    assert.throws(() => writeAtomic(target, 'content', 0o600), (e) => /** @type {any} */ (e).code !== 'EACCES');
+    assert.throws(() => writeAtomic(target, 'content', 0o600), (e) => e === writeError);
     assert.equal(rm.mock.callCount(), 1);
   } finally {
+    write.mock.restore();
     rm.mock.restore();
   }
-  for (const f of fs.readdirSync(dir)) if (f !== 'busy') fs.rmSync(path.join(dir, f));
+  for (const f of fs.readdirSync(dir)) if (f !== 'settings.json') fs.rmSync(path.join(dir, f));
+});
+
+/** A file `settings.json` in a fresh directory. */
+function settingsFile() {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{}\n', { mode: 0o600 });
+  return { dir, file };
+}
+const refused = (re) => (e) => e instanceof RewriteError && re.test(e.message);
+
+test('a refusal over a mode says how to fix it', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const { dir, file } = settingsFile();
+  fs.chmodSync(file, 0o664);
+  assert.throws(() => readForRewrite(file), refused(new RegExp(`it is group- or world-writable \\(mode 664\\)\\. Fix it with: chmod go-w .*settings\\.json$`)));
+  fs.chmodSync(file, 0o600);
+  fs.chmodSync(dir, 0o775);
+  t.after(() => fs.chmodSync(dir, 0o700));
+  assert.throws(() => writeAtomic(file, 'x', 0o600), refused(/\(mode 775\), so someone else could replace the file\. Fix it with: chmod go-w /));
+  // A directory further up counts too.
+  const below = path.join(dir, 'below');
+  assert.throws(() => ensureDirectory(below), refused(/chmod go-w /));
+  assert.equal(fs.existsSync(below), false);
+});
+
+test('a file or directory that belongs to somebody else is refused', { skip: IS_WINDOWS && 'POSIX owners' }, (t) => {
+  const { dir, file } = settingsFile();
+  const lstat = fs.lstatSync;
+  const real = fs.realpathSync(dir);
+  let theirs = '';
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (p === theirs ? Object.assign(lstat(p, ...rest), { uid: 4242 }) : lstat(p, ...rest)));
+  theirs = file;
+  assert.throws(() => writeAtomic(file, 'x', 0o600), refused(/it is owned by uid 4242, not by you or root$/));
+  theirs = real;
+  assert.throws(() => writeAtomic(file, 'x', 0o600), refused(/the directory .* is owned by uid 4242, not by you or root$/));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{}\n');
+});
+
+test('what is not a regular file in a real directory is refused', () => {
+  const { dir, file } = settingsFile();
+  const folder = path.join(dir, 'folder');
+  fs.mkdirSync(folder);
+  assert.throws(() => writeAtomic(folder, 'x', 0o600), refused(/it is not a regular file$/));
+  if (IS_WINDOWS) return;
+  assert.throws(() => writeAtomic(path.join(file, 'x'), 'x', 0o600), refused(/settings\.json is not a directory$/));
+  assert.throws(() => writeAtomic(path.join(dir, 'gone', 'x'), 'x', 0o600), refused(/^cannot check the directory of .*: ENOENT$/));
+  const link = path.join(dir, 'link.json');
+  fs.symlinkSync(path.join(dir, 'nowhere'), link);
+  assert.throws(() => writeAtomic(link, 'x', 0o600), refused(/^cannot follow the symlink .*: ENOENT$/));
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+});
+
+test('a path through a linked directory is accepted when the link is in a private directory', { skip: IS_WINDOWS && 'creating a symlink needs extra privileges on Windows' }, (t) => {
+  const { dir, file } = settingsFile();
+  const links = tmpdir();
+  fs.symlinkSync(dir, path.join(links, 'linked'));
+  const through = path.join(links, 'linked', 'settings.json');
+  writeAtomic(through, 'new', 0o600);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new');
+  fs.chmodSync(links, 0o777);
+  t.after(() => fs.chmodSync(links, 0o700));
+  assert.throws(() => writeAtomic(through, 'newer', 0o600), refused(/group- or world-writable/));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new');
+});
+
+test('a file that is swapped during the work is not read or replaced', (t) => {
+  const { dir, file } = settingsFile();
+  const other = path.join(dir, 'other.json');
+  fs.writeFileSync(other, 'other', { mode: 0o600 });
+  const fstat = t.mock.method(fs, 'fstatSync', () => fs.statSync(other));
+  assert.throws(() => readForRewrite(file), refused(/it changed while it was being checked$/));
+  fstat.mock.restore();
+
+  const swap = t.mock.method(fs, 'fsyncSync', () => fs.renameSync(other, file));
+  assert.throws(() => writeAtomic(file, 'mine', 0o600), refused(/it changed in the meantime$/));
+  swap.mock.restore();
+  assert.equal(fs.readFileSync(file, 'utf8'), 'other');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+});
+
+test('a backup holds what was read, and a failed one leaves nothing', (t) => {
+  const { dir, file } = settingsFile();
+  const read = readForRewrite(file);
+  fs.writeFileSync(file, 'changed since');
+  const bak = /** @type {string} */ (backup(file, undefined, read));
+  assert.equal(fs.readFileSync(bak, 'utf8'), '{}\n');
+  fs.rmSync(bak);
+  const full = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  t.mock.method(fs, 'writeFileSync', () => { throw full; });
+  assert.throws(() => backup(file), (e) => e === full);
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
 });

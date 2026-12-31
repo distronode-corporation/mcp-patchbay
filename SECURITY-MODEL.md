@@ -226,6 +226,8 @@ child deliberately leaking data.
   the identical command line as its own group leader would still match.
 - `import` writes its output at 0600, and backs up any file it replaces.
 - `rename-permissions` keeps the file's mode, and backs it up before writing.
+- On POSIX both write only where nobody but you and root can change the file, or replace it through
+  one of the directories above it. Otherwise they stop before writing anything.
 - Neither prints env or header values.
 
 ## Known gaps

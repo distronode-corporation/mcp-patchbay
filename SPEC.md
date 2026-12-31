@@ -511,8 +511,14 @@ mcp-patchbay --help | --version
     `autostart.default` is `[]`, because the brief gives no rule for it.
   - The output defaults to the default config path. An existing file is first copied to
     `<out>.bak-<UTC timestamp>` (mode 0600).
+  - Before anything is written, on POSIX, the output (and the file behind a symlink) must be a
+    regular file that is owned by the user or root and not group- or world-writable, and so must be
+    every directory above it. A sticky one such as `/tmp` is accepted when the next one down is the
+    user's or root's. Otherwise the command exits 1 and names the path and the `chmod` that fixes
+    it. This is stricter than §2.1, which looks only at the directory that holds the file. A
+    dangling symlink is refused. Windows has no such modes, and only the "regular file" rule holds.
   - The file is written at mode 0600 (and the dir at 0700 if created), through a temp file and a
-    rename. The output is checked by the same validator as the config.
+    rename. If the file was replaced in the meantime, it is left alone and the command exits 1. The output is checked by the same validator as the config.
   - It writes `confirmVia: "host"` (§3.3), because the source is a Claude Code config and
     Claude Code asks the person before every tool call it has no rule for.
   - It prints names, policies, kinds and skips, but never env or header values.
@@ -543,8 +549,9 @@ mcp-patchbay --help | --version
     or `mcp__patchbay__*`, contain `(`, have an invalid server segment, or would be longer than 128.
   - It never removes or reorders rules, and adds no duplicates. It never adds a rule that
     matches `mcp__patchbay__enable_confirm` (none can be formed, and a guard skips one if it were).
-  - Without `--write` it is a dry run that prints a diff. With `--write` it copies the file to
-    `<file>.bak-<ts>` and then writes atomically with the same mode.
+  - Without `--write` it is a dry run that prints a diff. With `--write` the file must pass the
+    same checks as `import`'s output; what was read is saved as `<file>.bak-<ts>`, and the new
+    content is written atomically with the same mode.
 
 ## 11. Known limits (v1)
 

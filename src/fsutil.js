@@ -6,9 +6,149 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const IS_WINDOWS = process.platform === 'win32';
+
+/** The file, or a directory on the way to it, is one that somebody else could change. */
+export class RewriteError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = 'RewriteError';
+  }
+}
+
 /** A UTC timestamp usable in a file name. */
 export function stamp(d = new Date()) {
   return d.toISOString().replace(/[:.]/g, '-');
+}
+
+/** Owned by the current user or root (POSIX only). @param {fs.Stats} st */
+const trustedOwner = (st) => st.uid === process.getuid?.() || st.uid === 0;
+
+/** `absolute` and every directory above it, the root first. @param {string} absolute */
+function prefixes(absolute) {
+  const out = [absolute];
+  for (let up = path.dirname(absolute); up !== out[0]; up = path.dirname(up)) out.unshift(up);
+  return out;
+}
+
+/**
+ * Checks a directory without symlinks in its path, and every directory above it. One that others
+ * can write to is accepted only with the sticky bit (/tmp), and then the next one down must be
+ * the user's or root's.
+ * @param {string} file the path the user named, for messages
+ * @param {string} dir
+ */
+function checkCanonicalDirectory(file, dir) {
+  const paths = prefixes(dir);
+  const stats = paths.map((p) => fs.lstatSync(p));
+  for (const [i, st] of stats.entries()) {
+    if (!st.isDirectory()) throw new RewriteError(`refusing to write ${file}: ${paths[i]} is not a directory`);
+    if (!trustedOwner(st)) {
+      throw new RewriteError(`refusing to write ${file}: the directory ${paths[i]} is owned by uid ${st.uid}, not by you or root`);
+    }
+    const sticky = st.mode & 0o1000 && i + 1 < stats.length;
+    if (st.mode & 0o022 && !sticky) {
+      throw new RewriteError(
+        `refusing to write ${file}: the directory ${paths[i]} is group- or world-writable (mode ${(st.mode & 0o7777).toString(8)}), ` +
+        `so someone else could replace the file. Fix it with: chmod go-w ${paths[i]}, or use a path only you can write to.`,
+      );
+    }
+  }
+}
+
+/**
+ * Checks the directory a path resolves to and, for each symlink on the way, the directory that
+ * holds the link: nobody else may be able to lead a later lookup elsewhere. Windows has no such
+ * modes, and nothing is checked there.
+ * @param {string} file the path the user named, for messages
+ * @param {string} dir
+ */
+function checkDirectory(file, dir) {
+  if (IS_WINDOWS) return;
+  const absolute = path.resolve(dir);
+  let real;
+  try {
+    real = fs.realpathSync(absolute);
+  } catch (e) {
+    throw new RewriteError(`cannot check the directory of ${file}: ${/** @type {any} */ (e).code}`);
+  }
+  checkCanonicalDirectory(file, real);
+  for (const prefix of prefixes(absolute)) {
+    if (fs.lstatSync(prefix).isSymbolicLink()) checkCanonicalDirectory(file, fs.realpathSync(path.dirname(prefix)));
+  }
+}
+
+/** @param {string} file @param {fs.Stats} st */
+function checkFile(file, st) {
+  if (!st.isFile()) throw new RewriteError(`refusing to write ${file}: it is not a regular file`);
+  if (IS_WINDOWS) return;
+  if (st.mode & 0o022) {
+    throw new RewriteError(
+      `refusing to write ${file}: it is group- or world-writable (mode ${(st.mode & 0o777).toString(8)}). Fix it with: chmod go-w ${file}`,
+    );
+  }
+  if (!trustedOwner(st)) throw new RewriteError(`refusing to write ${file}: it is owned by uid ${st.uid}, not by you or root`);
+}
+
+/** @param {fs.Stats} a @param {fs.Stats} b */
+function sameFile(a, b) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+/**
+ * Finds the file behind `file` (a symlink is followed) and checks it and its directories.
+ * @param {string} file
+ * @returns {{target: string, stat: fs.Stats | null}} stat is null when there is no file yet
+ */
+function inspect(file) {
+  const absolute = path.resolve(file);
+  checkDirectory(file, path.dirname(absolute));
+  const lst = fs.lstatSync(absolute, { throwIfNoEntry: false });
+  if (!lst) return { target: absolute, stat: null };
+  if (!lst.isSymbolicLink()) {
+    checkFile(file, lst);
+    return { target: absolute, stat: lst };
+  }
+  let target;
+  try {
+    target = fs.realpathSync(absolute);
+  } catch (e) {
+    throw new RewriteError(`cannot follow the symlink ${file}: ${/** @type {any} */ (e).code}`);
+  }
+  checkDirectory(file, path.dirname(target));
+  const stat = fs.statSync(target);
+  checkFile(file, stat);
+  return { target, stat };
+}
+
+/**
+ * Reads a file that is about to be rewritten, through the one descriptor that is checked.
+ * @param {string} file
+ * @returns {{content: Buffer, mode: number}}
+ */
+export function readForRewrite(file) {
+  const { target, stat } = inspect(file);
+  // O_NOFOLLOW and O_NONBLOCK do not exist on Windows, where they count as 0.
+  const fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+  try {
+    const st = fs.fstatSync(fd);
+    checkFile(file, st);
+    if (!stat || !sameFile(stat, st)) throw new RewriteError(`refusing to write ${file}: it changed while it was being checked`);
+    return { content: fs.readFileSync(fd), mode: st.mode & 0o777 };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Creates `dir` at 0700 if it is missing, below a directory that passes the checks.
+ * @param {string} dir
+ */
+export function ensureDirectory(dir) {
+  const existing = /** @type {string} */ (prefixes(path.resolve(dir)).findLast((p) => fs.existsSync(p)));
+  checkDirectory(dir, existing);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 /**
@@ -16,15 +156,40 @@ export function stamp(d = new Date()) {
  * does not exist.
  * @param {string} file
  * @param {number} [mode] mode for the backup (default: the original's)
+ * @param {{content: Buffer, mode: number}} [read] what readForRewrite returned, when the file was
+ *   read already: the backup then holds exactly that
  */
-export function backup(file, mode) {
-  if (!fs.existsSync(file)) return null;
-  const st = fs.statSync(file);
-  let bak = `${file}.bak-${stamp()}`;
-  for (let i = 1; fs.existsSync(bak); i++) bak = `${file}.bak-${stamp()}-${i}`;
-  fs.copyFileSync(file, bak, fs.constants.COPYFILE_EXCL);
-  if (process.platform !== 'win32') fs.chmodSync(bak, mode ?? (st.mode & 0o777));
+export function backup(file, mode, read) {
+  if (!read && !inspect(file).stat) return null;
+  const { content, mode: original } = read ?? readForRewrite(file);
+  const base = `${file}.bak-${stamp()}`;
+  let bak = base;
+  for (let i = 1; fs.existsSync(bak); i++) bak = `${base}-${i}`;
+  createFile(bak, content, mode ?? original);
   return bak;
+}
+
+/**
+ * Creates `file` with `content` and `mode`. It never outlives a failure, and never replaces a
+ * file that is there.
+ * @param {string} file
+ * @param {string | Buffer} content
+ * @param {number} mode
+ */
+function createFile(file, content, mode) {
+  const fd = fs.openSync(file, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content); // loops over short writes, unlike writeSync
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!IS_WINDOWS) fs.chmodSync(file, mode);
+  } catch (e) {
+    try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+    throw e;
+  }
 }
 
 /**
@@ -36,21 +201,13 @@ export function backup(file, mode) {
  * @param {number} mode
  */
 export function writeAtomic(file, content, mode) {
-  let target = file;
+  const { target, stat } = inspect(file);
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  createFile(tmp, content, mode);
   try {
-    if (fs.lstatSync(file).isSymbolicLink()) target = fs.realpathSync(file);
-  } catch { /* a new file, or a dangling link: write the path itself */ }
-  const dir = path.dirname(target);
-  const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
-  const fd = fs.openSync(tmp, 'wx', mode);
-  try {
-    try {
-      fs.writeFileSync(fd, content); // loops over short writes, unlike writeSync
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    if (process.platform !== 'win32') fs.chmodSync(tmp, mode);
+    const now = inspect(file);
+    const same = now.target === target && (now.stat && stat ? sameFile(now.stat, stat) : now.stat === stat);
+    if (!same) throw new RewriteError(`refusing to write ${file}: it changed in the meantime`);
     fs.renameSync(tmp, target);
   } catch (e) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }

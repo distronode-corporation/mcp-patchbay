@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { defaultConfigPath, jsonSyntaxMessage, validateConfig } from './config.js';
-import { backup, writeAtomic } from './fsutil.js';
+import { backup, ensureDirectory, writeAtomic } from './fsutil.js';
 import { isValidSegment } from './naming.js';
 
 /**
@@ -151,9 +151,15 @@ export async function runImport(argv) {
     return 1;
   }
   const dir = path.dirname(out);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const bak = backup(out, 0o600);
-  writeAtomic(out, JSON.stringify(result.config, null, 2) + '\n', 0o600);
+  let bak;
+  try {
+    ensureDirectory(dir);
+    bak = backup(out, 0o600);
+    writeAtomic(out, JSON.stringify(result.config, null, 2) + '\n', 0o600);
+  } catch (e) {
+    process.stderr.write(`import: ${/** @type {Error} */ (e).message}\n`);
+    return 1;
+  }
 
   const lines = [];
   lines.push(`Imported ${result.imported.length} server(s):`);

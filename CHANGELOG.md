@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
   discards what was in it if it was not. If that is not possible it keeps no records, stops
   nothing, and says so in its log. A record now also holds the process's creation time, so a
   reused process id is not mistaken for a leftover.
+- `import` and `rename-permissions --write` check, on macOS and Linux, that nobody else can change
+  the file or replace it through one of the folders above it. If somebody can, the command stops,
+  changes nothing and says which `chmod` fixes it. `~/.claude` can be such a folder on systems
+  where new folders are writable by your group. The backup holds exactly what was read, and an
+  error while writing is one line instead of a stack trace.
 
 ## 0.2.0 - 2026-12-26
 

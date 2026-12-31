@@ -282,7 +282,8 @@ mcp-patchbay import --from ~/.claude.json --project /path/to/project --out ~/.co
   patchbay itself.
 - **Output.** It replaces the output file and does not merge with servers already in it. It
   backs up an existing output file to `<out>.bak-<timestamp>` first, so you can merge by hand. It writes the
-  file at mode 0600, and never prints env or header values.
+  file at mode 0600, and never prints env or header values. On macOS and Linux it stops if somebody
+  else could change that file or a folder above it, and says which `chmod` fixes it.
 
 Afterwards, remove the imported servers from Claude Code (`claude mcp remove <name>`), or they run
 twice: once directly and once through the patchbay.
@@ -311,7 +312,8 @@ file, it warns that prefixes are unknown and maps names as they are.
 
 It skips rules it cannot proxy: `mcp__claude-in-chrome__*`, `mcp__plugin_*`, `mcp__claude_ai_*`,
 rules with parentheses, and existing patchbay rules. It never adds a rule that would match
-`mcp__patchbay__enable_confirm`.
+`mcp__patchbay__enable_confirm`. With `--write` it makes the same check of the file and its folders
+as `import`.
 
 ### `doctor`
 
