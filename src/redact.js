@@ -79,21 +79,40 @@ export function redact(input, secrets = []) {
     }
   }
   // A line with the word authorization ends at its first scheme: a credential can be printed there
-  // in more ways than a pattern can list. The rules read what comes before and after on its own, so
-  // that a quote left open by the cut does not reach into the next line.
+  // in more ways than a pattern can list. A cut can take away what a rule needs to see a secret,
+  // such as its closing quote. So what is left on either side of it is kept only as the rules alone
+  // show it, in the same order.
+  const visible = applyRules(s);
+  let at = 0;
+  /** @param {string} part @returns {string | undefined} */
+  const shown = (part) => {
+    const text = applyRules(part);
+    const found = visible.indexOf(text, at);
+    if (found === -1) return undefined;
+    at = found + text.length;
+    return text;
+  };
   let out = '';
   let from = 0;
   for (const { 0: line, index } of s.matchAll(/[^\r\n]+/g)) {
     const scheme = /authorization/i.test(line) && /(Bearer|Basic|Token)[^]/i.exec(line);
     if (!scheme) continue;
-    out += `${applyRules(s.slice(from, index + scheme.index))}${scheme[1]} ${R}`;
+    const before = s.slice(from, index + scheme.index);
+    const text = shown(before);
+    if (text === undefined) {
+      out += `${shown(s.slice(from, index)) ?? ''}${R}`; // the lines before this one, if they can stay
+    } else {
+      // The name right after the header's is no secret; elsewhere it may be a part of one.
+      const named = /authorization[^a-z0-9]*$/i.test(text) || visible.startsWith(scheme[1], at);
+      out += `${text}${named ? `${scheme[1]} ` : ''}${R}`;
+    }
     from = index + line.length;
   }
-  return out + applyRules(s.slice(from));
+  return from ? out + (shown(s.slice(from)) ?? R) : visible;
 }
 
-/** @param {string} s */
-function applyRules(s) {
+/** The rules alone, without the cut of redact. @param {string} s */
+export function applyRules(s) {
   for (const [re, rep] of RULES) s = s.replace(re, /** @type {any} */ (rep));
   return s.replace(B64, (m, pre, run) => {
     if (/[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run)) return `${pre}${R}`;

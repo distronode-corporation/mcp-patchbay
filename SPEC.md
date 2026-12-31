@@ -311,7 +311,8 @@ error messages re-thrown from children. In order:
    word of at most 15 letters, lower case after the first (`Token expired`). A line with the word
    `authorization` is cut instead: everything after its first `Bearer`, `Basic` or `Token`, to the
    end of the line, becomes one `[redacted]`. Case does not matter there. The other steps read what
-   comes before and after such a cut separately.
+   comes before and after such a cut separately. Such a part stays only as those steps show it in
+   the uncut text; otherwise the line, or the part after the cut, becomes `[redacted]` as well.
 5. `key=value` and `"key": "value"` where key matches
    `token|secret|password|passwd|api[_-]?key|authorization|cookie|session`.
 6. Known prefixes: `sk-…`, `sk_live_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`,

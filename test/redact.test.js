@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redact, RingBuffer, secretsFor } from '../src/redact.js';
+import { applyRules, redact, RingBuffer, secretsFor } from '../src/redact.js';
 
 test('URL query strings and userinfo are redacted', () => {
   assert.equal(redact('see https://mcp.example.com/mcp?token=abc&x=1 now'), 'see https://mcp.example.com/mcp?[redacted] now');
@@ -74,6 +74,50 @@ test('a line with the word authorization ends at its first scheme, however it is
   assert.equal(redact('password=hunter authorization: Token'), 'password=[redacted] authorization: [redacted]', 'nothing after the scheme');
 });
 
+test('a cut never shows more than the rules alone', () => {
+  const cases = [
+    // The cut would take the closing quote away from the rule that hides the password.
+    ['{"password":"orchard-token-value","Authorization":"Basic example"}', '[redacted]'],
+    ['{"Authorization":"Basic example","password":"orchard-token-value"}', '{"Authorization":"Basic [redacted]'],
+    // The rules do not know single quotes: what they show stays.
+    ["{'password':'orchard-token-value','Authorization':'Basic example'}", "{'password':'orchard-token [redacted]"],
+    ["{'Authorization':'Basic example','password':'orchard-token-value'}", "{'Authorization':'Basic [redacted]"],
+    // Only the line itself is lost.
+    ['starting\n{"password":"orchard-token-value","Authorization":"Basic example"}\ndone', 'starting\n[redacted]\ndone'],
+    // A secret that goes on in the next line.
+    ['{"secret":"one authorization token two\nthree"}', '[redacted][redacted]'],
+    ['https://user:token-value@mcp.example.com/authorization', '[redacted]'],
+    ['password=tokenvalue for authorization', 'password=[redacted]'],
+    // A sentence keeps its beginning.
+    ['invalid authorization token', 'invalid authorization token'],
+    ['invalid authorization token: try again', 'invalid authorization token [redacted]'],
+  ];
+  for (const [input, want] of cases) assert.equal(redact(input), want, input);
+});
+
+test('every visible part of a redacted text is visible with the rules alone too, in the same order', () => {
+  const words = ['authorization', 'Authorization: ', '"Authorization":"', "'authorization': '", 'Token ', 'basic ', 'Bearer x', '"password":"', '"token": "', 'secret=', '"', "'", '",', '\\"', ' ', '\n', '\r\n', 'orchard-', 'plum', 'https://user:', '@mcp.example.com/', '?key=', 'Orchard1'.repeat(6), '{', '}'];
+  // A fixed pseudo-random sequence, so that a failure can be repeated.
+  let seed = 42;
+  const next = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+  let cut = 0;
+  for (let i = 0; i < 20000; i++) {
+    const text = Array.from({ length: 2 + next(12) }, () => words[next(words.length)]).join('');
+    const alone = applyRules(text);
+    const result = redact(text);
+    if (result !== alone) cut++;
+    let at = 0;
+    for (const part of result.split('[redacted]')) {
+      // The name of the scheme right after the header's name is the one thing that is added.
+      const own = part.replace(/(authorization[^a-z0-9]*)(?:bearer|basic|token) $/i, '$1');
+      const found = [part, part.trimEnd(), own].map((p) => alone.indexOf(p, at)).find((p) => p !== -1);
+      assert.notEqual(found, undefined, `${JSON.stringify(part)} of ${JSON.stringify(text)}, alone ${JSON.stringify(alone)}`);
+      at = /** @type {number} */ (found);
+    }
+  }
+  assert.ok(cut > 2000, `${cut} texts were cut`);
+});
+
 test('ordinary text and absolute paths survive', () => {
   for (const s of [
     'Server started on port 8080',
@@ -134,7 +178,7 @@ test('a remote url is a secret: whole, each path segment of 6+ chars, and each q
 
 test('redaction stays linear on long runs that look like the start of a url', () => {
   // Each took tens of seconds at this size before the url rules were bounded.
-  for (const s of ['a.'.repeat(131072), 'http://'.repeat(37449), 'ab://'.repeat(52428), 'authorization '.repeat(18724), 'authorization Token '.repeat(13107), 'authorization Token x\n'.repeat(11915)]) {
+  for (const s of ['a.'.repeat(131072), 'http://'.repeat(37449), 'ab://'.repeat(52428), 'authorization '.repeat(18724), 'authorization Token '.repeat(13107), 'authorization Token x\n'.repeat(11915), '"password":"x authorization token y"\n'.repeat(7084)]) {
     const t = Date.now();
     redact(s);
     assert.ok(Date.now() - t < 3000, `${s.slice(0, 8)}... took ${Date.now() - t} ms`);
