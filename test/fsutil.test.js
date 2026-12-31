@@ -146,6 +146,60 @@ test('a refusal over a mode says how to fix it', { skip: IS_WINDOWS && 'POSIX pe
   assert.equal(fs.existsSync(below), false);
 });
 
+/** A fresh directory with `mode`, such as 0o1777 for one like /tmp. */
+function sharedDirectory(t, mode) {
+  const dir = tmpdir();
+  fs.chmodSync(dir, mode);
+  t.after(() => fs.chmodSync(dir, 0o700));
+  return dir;
+}
+
+test('a new directory below a sticky one is created for the user alone', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const shared = sharedDirectory(t, 0o1777);
+  const dir = path.join(shared, 'new', 'below');
+  ensureDirectory(dir);
+  for (const d of [path.dirname(dir), dir]) assert.equal(fs.statSync(d).mode & 0o777, 0o700);
+  ensureDirectory(dir); // it is there now
+  writeAtomic(path.join(dir, 'servers.json'), '{}', 0o600);
+  assert.equal(fs.readFileSync(path.join(dir, 'servers.json'), 'utf8'), '{}');
+});
+
+test('a sticky directory is refused as the place of the file itself, without advice to change its mode', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const shared = sharedDirectory(t, 0o1777);
+  for (const write of [() => ensureDirectory(shared), () => writeAtomic(path.join(shared, 'servers.json'), 'x', 0o600)]) {
+    assert.throws(write, (e) => refused(/\(mode 1777\), because it is shared with other users\. Use a path in a directory of your own/)(e) && !/chmod/.test(e.message));
+  }
+  assert.deepEqual(fs.readdirSync(shared), []);
+});
+
+test('a new directory below one that others can write to, without the sticky bit, is not created', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  for (const mode of [0o777, 0o775]) {
+    const shared = sharedDirectory(t, mode);
+    assert.throws(() => ensureDirectory(path.join(shared, 'new')), refused(/so someone else could replace the file\. Fix it with: chmod go-w /));
+    assert.deepEqual(fs.readdirSync(shared), []);
+  }
+});
+
+test('a directory that somebody else puts below a sticky one first is refused', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const shared = sharedDirectory(t, 0o1777);
+  const elsewhere = tmpdir();
+  const { mkdirSync, lstatSync } = fs;
+  const theirs = path.join(fs.realpathSync(shared), 'theirs');
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (p === theirs ? Object.assign(lstatSync(p, ...rest), { uid: 4242 }) : lstatSync(p, ...rest)));
+  // Each appears between the check and the creation.
+  const first = {
+    theirs: () => mkdirSync(theirs),
+    open: () => { mkdirSync(path.join(shared, 'open')); fs.chmodSync(path.join(shared, 'open'), 0o777); },
+    link: () => fs.symlinkSync(elsewhere, path.join(shared, 'link')),
+  };
+  const why = { theirs: /is owned by uid 4242/, open: /\(mode 777\)/, link: /\(mode 1777\)/ };
+  for (const [name, plant] of Object.entries(first)) {
+    const mkdir = t.mock.method(fs, 'mkdirSync', (...args) => { plant(); return mkdirSync(...args); });
+    assert.throws(() => ensureDirectory(path.join(shared, name)), refused(why[name]), name);
+    mkdir.mock.restore();
+  }
+});
+
 test('a file or directory that belongs to somebody else is refused', { skip: IS_WINDOWS && 'POSIX owners' }, (t) => {
   const { dir, file } = settingsFile();
   const lstat = fs.lstatSync;

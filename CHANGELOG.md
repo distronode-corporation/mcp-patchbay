@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows
   reused process id is not mistaken for a leftover.
 - `import` and `rename-permissions --write` check, on macOS and Linux, that nobody else can change
   the file or replace it through one of the folders above it. If somebody can, the command stops,
-  changes nothing and says which `chmod` fixes it. `~/.claude` can be such a folder on systems
+  changes nothing and says how to fix it. `~/.claude` can be such a folder on systems
   where new folders are writable by your group. The backup holds exactly what was read, a
   file that an editor saved in the meantime is left alone, and an
   error while writing is one line instead of a stack trace.

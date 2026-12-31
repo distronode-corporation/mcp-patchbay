@@ -285,7 +285,8 @@ mcp-patchbay import --from ~/.claude.json --project /path/to/project --out ~/.co
 - **Output.** It replaces the output file and does not merge with servers already in it. It
   backs up an existing output file to `<out>.bak-<timestamp>` first, so you can merge by hand. It writes the
   file at mode 0600, and never prints env or header values. On macOS and Linux it stops if somebody
-  else could change that file or a folder above it, and says which `chmod` fixes it.
+  else could change that file or a folder above it, and says how to fix it. A new folder below `/tmp` is
+  fine; `/tmp` itself is not.
 
 Afterwards, remove the imported servers from Claude Code (`claude mcp remove <name>`), or they run
 twice: once directly and once through the patchbay.
