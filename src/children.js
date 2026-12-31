@@ -22,7 +22,7 @@ import {
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import * as z from 'zod';
-import { killTree, pidAlive, SHUTDOWN_KILL_DELAY_MS } from './process.js';
+import { killGroupsLater, killTree } from './process.js';
 import { redact, RingBuffer, secretsFor } from './redact.js';
 import { VERSION } from './version.js';
 
@@ -472,8 +472,8 @@ export class Child extends EventEmitter {
           // and its group is left alone. Windows has no group to address: `taskkill /PID` on
           // the exited pid could hit a process that reused it, so nothing is killed there.
           if (!IS_WINDOWS && killTree(pid, 'SIGTERM', { bare: false })) {
-            const t = setTimeout(() => { if (!pidAlive(pid)) killTree(pid, 'SIGKILL', { bare: false }); }, SHUTDOWN_KILL_DELAY_MS);
-            t.unref?.();
+            // From a process of its own, so that it happens even if the patchbay exits before.
+            killGroupsLater([{ pid, leaderExited: true }]);
           }
           this.o.pidFiles?.remove(pid);
         }

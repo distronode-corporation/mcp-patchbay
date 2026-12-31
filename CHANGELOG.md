@@ -38,7 +38,8 @@ All notable changes to this project are documented here. The format follows
   in which no other server was served.
 - A client that sends `initialize` a second time no longer gets every autostart server twice.
 - A session that ends while a server is being switched off no longer leaves that server's process
-  running until the next start.
+  running until the next start. The same goes for a process that the server had started and that
+  outlives it.
 - `doctor` stops the server it is testing when it is interrupted, for example with Ctrl-C.
 - The error of a server that crashes at startup quotes the line that names the error. For Node
   servers it was always the last line, `Node.js v24.24.0`.

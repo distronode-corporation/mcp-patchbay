@@ -149,6 +149,21 @@ test('a session that ends while a server is being switched off leaves no process
   await waitFor(() => !isAlive(childPid), 1500, 10);
 });
 
+test('a helper that outlives its server is stopped even if the session ends right after the server did', { skip: POSIX_ONLY }, async (t) => {
+  const pb = await startPatchbay({ config: { version: 1, servers: { helped: fake({ tools: 'pid', env: { FAKE_GRANDCHILD: '1', FAKE_GRANDCHILD_IGNORES_SIGTERM: '1' } }) } } });
+  t.after(() => pb.close());
+  await pb.own('enable', { name: 'helped' });
+  const { pid, grandchild } = JSON.parse((await pb.call('helped__pid')).content[0].text);
+  t.after(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } });
+  assert.ok(isAlive(grandchild));
+  await new Promise((r) => setTimeout(r, 500)); // until the helper ignores SIGTERM
+  await pb.own('disable', { name: 'helped' });
+  assert.ok(!isAlive(pid));
+  process.kill(pb.pid, 'SIGTERM');
+  await waitFor(() => !isAlive(pb.pid), 2000, 5);
+  await waitFor(() => !isAlive(grandchild), 3000);
+});
+
 test('the start error quotes the last stderr line after a lot of stderr output', async (t) => {
   const pb = await startPatchbay({ config: { version: 1, servers: { dies: fake({ env: { FAKE_STDERR_BULK: '1048576', FAKE_STDERR_TAIL: 'boom!', FAKE_EXIT_ON_START: '1' } }) } } });
   t.after(() => pb.close());

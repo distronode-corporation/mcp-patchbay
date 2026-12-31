@@ -22,9 +22,10 @@ const RULES = [
   // query is optional so a url without one is consumed whole, not rescanned from each scheme.
   [/\b((?:https?|wss?|ftp|file):\/\/[^\s?#'"<>]*)(\?[^\s#'"<>]*)?/gi, (m, url, query) => (query ? `${url}?${R}` : m)],
   // Authorization schemes. "Basic" and "Token" also start ordinary sentences ("Token expired"), so
-  // outside an Authorization header a short word of letters alone after them is left alone.
+  // outside an Authorization header a short word of letters alone after them is left alone. The
+  // header may be printed in any quotes, as a pair in brackets, or as Python bytes (b'...').
   [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
-  [/\b(authorization"?\s*[=:]\s*"?(?:Basic|Token))\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${R}`],
+  [/\b(authorization[^A-Za-z0-9]{1,12}(?:b["'])?(?:Bearer|Basic|Token))\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${R}`],
   [/\b(Basic|Token)\s+(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
   // "key": "value" in JSON-ish text
   [new RegExp(`("${SECRET_KEY}"\\s*:\\s*")[^"]*(")`, 'gi'), `$1${R}$2`],

@@ -274,7 +274,7 @@ export function killTree(pid, signal = 'SIGTERM', o = {}) {
 export const SHUTDOWN_KILL_DELAY_MS = 500;
 
 // Runs in a detached `node -e` helper: argv[1] is the delay, argv[2] a JSON list of
-// {pid, start, file}. After the delay it SIGKILLs each group whose leader is either gone
+// {pid, start, file, leaderExited}. After the delay it SIGKILLs each group whose leader is either gone
 // (then the id is still reserved by the group's members, or unused) or still the same process
 // (same start time, Linux). Then it removes the pidfiles of leaders that are gone.
 const KILL_HELPER = `
@@ -284,6 +284,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 const items = JSON.parse(process.argv[2]);
 setTimeout(() => {
   for (const it of items) {
+    if (it.leaderExited && alive(it.pid)) continue;
     if (alive(it.pid) && it.start && stat(it.pid) !== it.start) continue;
     try { process.kill(-it.pid, 'SIGKILL'); } catch {}
   }
@@ -297,7 +298,8 @@ setTimeout(() => {
  * POSIX: starts a detached helper that SIGKILLs the given process groups after `delayMs`, so
  * children that ignore SIGTERM do not outlive the patchbay. Returns at once; the helper is
  * unref'd and survives our exit.
- * @param {Array<{pid: number, start?: string, file?: string}>} items
+ * @param {Array<{pid: number, start?: string, file?: string, leaderExited?: boolean}>} items leaderExited: the
+ *   group's leader was seen to exit, so a process with its pid is a new one and is left alone
  * @param {number} [delayMs]
  */
 export function killGroupsLater(items, delayMs = SHUTDOWN_KILL_DELAY_MS) {

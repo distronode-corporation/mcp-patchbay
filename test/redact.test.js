@@ -42,7 +42,19 @@ test('a sentence that starts with Token or Basic survives, a credential after th
     'authorization: Basic abcdefgh': 'authorization: Basic [redacted]',
   };
   for (const [input, want] of Object.entries(cases)) assert.equal(redact(input), want, input);
-  for (const s of ['Authorization: Token abcdefgh', '{"Authorization": "Token abcdefgh"}', "authorization=Token abcdefgh"]) assert.ok(!redact(s).includes('abcdefgh'), redact(s));
+  for (const scheme of ['Token', 'token', 'Basic', 'BASIC', 'Bearer', 'bearer']) {
+    for (const s of [
+      `Authorization: ${scheme} abcdefgh`,
+      `authorization=${scheme} abcdefgh`,
+      `{"Authorization": "${scheme} abcdefgh"}`,
+      `{'Authorization': '${scheme} abcdefgh'}`,
+      `{'AUTHORIZATION':'${scheme} abcdefgh', 'Accept': '*/*'}`,
+      `{ authorization: '${scheme} abcdefgh' }`,
+      `{\\"Authorization\\": \\"${scheme} abcdefgh\\"}`,
+      `[('Proxy-Authorization', '${scheme} abcdefgh')]`,
+      `{b'Authorization': b'${scheme} abcdefgh'}`,
+    ]) assert.ok(!redact(s).includes('abcdefgh'), `${s} => ${redact(s)}`);
+  }
 });
 
 test('ordinary text and absolute paths survive', () => {

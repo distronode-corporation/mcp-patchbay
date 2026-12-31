@@ -308,8 +308,8 @@ error messages re-thrown from children. In order:
 2. URL userinfo: `scheme://user:pass@` → `scheme://[redacted]@`.
 3. URL query strings: `?…` up to whitespace, a quote or `#` → `?[redacted]`.
 4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` and `Token <x>` likewise, except where `<x>` is a
-   word of at most 15 letters, lower case after the first, outside an `Authorization` header
-   (`Token expired`).
+   word of at most 15 letters, lower case after the first (`Token expired`). After the name
+   `Authorization`, in any quotes or brackets, there is no such exception, and case does not matter.
 5. `key=value` and `"key": "value"` where key matches
    `token|secret|password|passwd|api[_-]?key|authorization|cookie|session`.
 6. Known prefixes: `sk-…`, `sk_live_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`,
@@ -409,7 +409,7 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
   of the kept lines that reads like `TypeError: ...`, else the last one.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
-  and removes its pidfile. 500 ms later it sends SIGKILL to that group, unless a process with the
+  and removes its pidfile. 500 ms later the helper process of §9 sends SIGKILL to that group, also if the patchbay has exited by then, unless a process with the
   leader's pid exists by then (that would be a new process, since ours has exited). The bare pid
   is never signalled here. There is no automatic restart.
 - Graceful close (disable, restart): close stdin, SIGTERM the group, wait up to 2 s for exit, then
