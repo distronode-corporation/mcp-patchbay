@@ -200,6 +200,30 @@ test('a directory that somebody else puts below a sticky one first is refused', 
   }
 });
 
+test('nothing is created in a directory that somebody else puts in the middle of the path', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const shared = sharedDirectory(t, 0o1777);
+  const { mkdirSync, lstatSync } = fs;
+  const team = path.join(fs.realpathSync(shared), 'team');
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (p === team ? Object.assign(lstatSync(p, ...rest), { uid: 4242 }) : lstatSync(p, ...rest)));
+  // It appears between the check and the creation.
+  t.mock.method(fs, 'mkdirSync', (...args) => {
+    if (!fs.existsSync(team)) mkdirSync(team);
+    return mkdirSync(...args);
+  });
+  assert.throws(() => ensureDirectory(path.join(shared, 'team', 'new', 'below')), refused(/team is owned by uid 4242, not by you or root$/));
+  assert.deepEqual(fs.readdirSync(team), []);
+});
+
+test('a directory that somebody else creates first is used when it passes the checks, and other errors are passed on', (t) => {
+  const dir = tmpdir();
+  const { mkdirSync } = fs;
+  const mkdir = t.mock.method(fs, 'mkdirSync', (p, o) => { mkdirSync(p, o); return mkdirSync(p, o); });
+  ensureDirectory(path.join(dir, 'a', 'b'));
+  assert.ok(fs.statSync(path.join(dir, 'a', 'b')).isDirectory());
+  mkdir.mock.mockImplementation(() => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); });
+  assert.throws(() => ensureDirectory(path.join(dir, 'c')), { code: 'EACCES' });
+});
+
 test('a file or directory that belongs to somebody else is refused', { skip: IS_WINDOWS && 'POSIX owners' }, (t) => {
   const { dir, file } = settingsFile();
   const lstat = fs.lstatSync;
