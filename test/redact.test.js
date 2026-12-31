@@ -42,6 +42,10 @@ test('a sentence that starts with Token or Basic survives, a credential after th
     'authorization: Basic abcdefgh': 'authorization: Basic [redacted]',
   };
   for (const [input, want] of Object.entries(cases)) assert.equal(redact(input), want, input);
+  assert.equal(redact('Authorization: none\nToken expired'), 'Authorization: [redacted]\nToken expired', 'the next line is another');
+  assert.equal(redact('authorization: Basic plum-orchard', ['plum-orchard']), 'authorization: Basic [redacted]', 'once');
+  assert.equal(redact('{"Authorization":"Token abcdefgh","password":"hunter","a":1}'), '{"Authorization":"[redacted]","password":"[redacted]","a":1}', 'what follows is read as before');
+  assert.equal(redact("{'Authorization': 'Basic abcdefgh', 'Accept': '*/*'}"), "{'Authorization': 'Basic [redacted]', 'Accept': '*/*'}");
   for (const scheme of ['Token', 'token', 'Basic', 'BASIC', 'Bearer', 'bearer']) {
     for (const s of [
       `Authorization: ${scheme} abcdefgh`,
@@ -53,6 +57,12 @@ test('a sentence that starts with Token or Basic survives, a credential after th
       `{\\"Authorization\\": \\"${scheme} abcdefgh\\"}`,
       `[('Proxy-Authorization', '${scheme} abcdefgh')]`,
       `{b'Authorization': b'${scheme} abcdefgh'}`,
+      `Authorization                                 ${scheme}     abcdefgh`,
+      `| authorization |                             | "${scheme}" | "abcdefgh" |`,
+      `HTTP_AUTHORIZATION\t\t\t\t\t\t\t\t\t\t\t\t\t\t=> ${scheme}:abcdefgh`,
+      `authorization (sent by the client, second try): ${scheme} token="abcdefgh"`,
+      `authorization: ${scheme} token=\\"abcdefgh\\"`,
+      `authorization: ${scheme} first, then ${scheme} abcdefgh`,
     ]) assert.ok(!redact(s).includes('abcdefgh'), `${s} => ${redact(s)}`);
   }
 });
@@ -117,7 +127,7 @@ test('a remote url is a secret: whole, each path segment of 6+ chars, and each q
 
 test('redaction stays linear on long runs that look like the start of a url', () => {
   // Each took tens of seconds at this size before the url rules were bounded.
-  for (const s of ['a.'.repeat(131072), 'http://'.repeat(37449), 'ab://'.repeat(52428)]) {
+  for (const s of ['a.'.repeat(131072), 'http://'.repeat(37449), 'ab://'.repeat(52428), 'authorization '.repeat(18724), 'authorization Token '.repeat(13107), `authorization Token${' '.repeat(262144)}`]) {
     const t = Date.now();
     redact(s);
     assert.ok(Date.now() - t < 3000, `${s.slice(0, 8)}... took ${Date.now() - t} ms`);
