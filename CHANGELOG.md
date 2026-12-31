@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows
   changes nothing and says which `chmod` fixes it. `~/.claude` can be such a folder on systems
   where new folders are writable by your group. The backup holds exactly what was read, and an
   error while writing is one line instead of a stack trace.
+- The `examples/write-gate` hook, on POSIX, uses its state directory only when it is a real
+  directory that the current user owns and nobody else can write to, keeps it at mode 0700, and
+  writes session state through a new temporary file each time. Otherwise it asks every time, and
+  the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set.
 
 ## 0.2.0 - 2026-12-26
 

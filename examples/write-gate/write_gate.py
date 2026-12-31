@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from typing import Any, Iterable, Optional
@@ -96,12 +97,36 @@ def load_config(path: str) -> dict:
     return {"identities": identities, "tools": tools}
 
 
+def _refuse_shared(path: str, st: os.stat_result) -> None:
+    """Raises unless `st` is a real directory that we own and that nobody else can write to."""
+    if not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"state dir {path} is not a directory")
+    if st.st_uid != os.getuid():
+        raise PermissionError(f"state dir {path} is owned by uid {st.st_uid}")
+    if st.st_mode & 0o022:
+        raise PermissionError(f"state dir {path} is writable by others; use a new directory")
+
+
 def state_dir() -> str:
     base = os.environ.get("WRITE_GATE_STATE_DIR")
+    posix = hasattr(os, "getuid")
     if not base:
-        uid = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")
-        base = os.path.join(tempfile.gettempdir(), f"write-gate-{uid}")
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+        if posix and os.path.isabs(runtime) and os.path.isdir(runtime):
+            # Whoever can write to it could replace our directory in it.
+            _refuse_shared(runtime, os.stat(runtime))
+            base = os.path.join(runtime, "write-gate")
+        else:
+            uid = os.getuid() if posix else os.environ.get("USERNAME", "user")
+            base = os.path.join(tempfile.gettempdir(), f"write-gate-{uid}")
+    base = os.path.abspath(base)  # without a trailing slash, which lstat would follow
     os.makedirs(base, mode=0o700, exist_ok=True)
+    if posix:
+        # A refusal reads as "nothing approved", so the hook asks.
+        st = os.lstat(base)
+        _refuse_shared(base, st)
+        if st.st_mode & 0o777 != 0o700:
+            os.chmod(base, 0o700)
     return base
 
 
@@ -112,19 +137,29 @@ def _state_file(session_id: str) -> str:
 
 def approved(session_id: str) -> set[str]:
     try:
-        with open(_state_file(session_id), encoding="utf-8") as f:
+        # Only a regular file of our own: one may date from when others could still write here.
+        fd = os.open(_state_file(session_id), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, encoding="utf-8") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+                return set()
             return set(json.load(f))
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):  # TypeError: JSON, but not a list
         return set()
 
 
 def remember(session_id: str, identities: Iterable[str]) -> None:
     done = approved(session_id) | {i.lower() for i in identities}
     path = _state_file(session_id)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(sorted(done), f)
-    os.replace(tmp, path)
+    # mkstemp always creates a new file, mode 0600.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(sorted(done), f)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def ask(reason: str) -> dict:
@@ -157,6 +192,11 @@ def decide(event: dict, config: dict) -> Optional[dict]:
         if session_id:
             remember(session_id, hits)
         return None
+    if session_id:
+        try:
+            state_dir()
+        except OSError as e:  # nothing can be remembered: say so, or the repeated question is a riddle
+            return ask(f"write-gate: {normalized} acts as {', '.join(hits)}; approvals are not remembered ({e})")
     pending = [h for h in hits if h.lower() not in approved(session_id)] if session_id else hits
     if not pending:
         return None
