@@ -524,8 +524,9 @@ mcp-patchbay --help | --version
   - Before anything is written, on POSIX, the output (and the file behind a symlink) must be a
     regular file that is owned by the user or root and not group- or world-writable, and so must be
     every directory above it. A sticky one such as `/tmp` is accepted when the next one down is the
-    user's or root's. Otherwise the command exits 1 and names the path and the `chmod` that fixes
-    it. This is stricter than §2.1, which looks only at the directory that holds the file. A
+    user's or root's, or is created now (at 0700, and then checked as well). Otherwise the command
+    exits 1 and names the path and the `chmod` that fixes it, or, for a sticky directory, says to
+    use another one. This is stricter than §2.1, which looks only at the directory that holds the file. A
     dangling symlink is refused. Windows has no such modes, and only the "regular file" rule holds.
   - The file is written at mode 0600 (and the dir at 0700 if created), through a temp file and a
     rename. Just before the rename the file is compared with what was read for the backup; if it

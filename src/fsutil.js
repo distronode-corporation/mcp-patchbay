@@ -35,11 +35,12 @@ function prefixes(absolute) {
 /**
  * Checks a directory without symlinks in its path, and every directory above it. One that others
  * can write to is accepted only with the sticky bit (/tmp), and then the next one down must be
- * the user's or root's.
+ * the user's or root's, or about to be created.
  * @param {string} file the path the user named, for messages
  * @param {string} dir
+ * @param {boolean} [creating] whether the next one down is created now
  */
-function checkCanonicalDirectory(file, dir) {
+function checkCanonicalDirectory(file, dir, creating = false) {
   const paths = prefixes(dir);
   const stats = paths.map((p) => fs.lstatSync(p));
   for (const [i, st] of stats.entries()) {
@@ -47,12 +48,13 @@ function checkCanonicalDirectory(file, dir) {
     if (!trustedOwner(st)) {
       throw new RewriteError(`refusing to write ${file}: the directory ${paths[i]} is owned by uid ${st.uid}, not by you or root`);
     }
-    const sticky = st.mode & 0o1000 && i + 1 < stats.length;
-    if (st.mode & 0o022 && !sticky) {
-      throw new RewriteError(
-        `refusing to write ${file}: the directory ${paths[i]} is group- or world-writable (mode ${(st.mode & 0o7777).toString(8)}), ` +
-        `so someone else could replace the file. Fix it with: chmod go-w ${paths[i]}, or use a path only you can write to.`,
-      );
+    const sticky = st.mode & 0o1000;
+    if (st.mode & 0o022 && !(sticky && (creating || i + 1 < stats.length))) {
+      const found = `refusing to write ${file}: the directory ${paths[i]} is group- or world-writable (mode ${(st.mode & 0o7777).toString(8)}), `;
+      // A sticky directory is shared on purpose, so its mode is not what to change.
+      throw new RewriteError(found + (sticky
+        ? 'because it is shared with other users. Use a path in a directory of your own, such as a new one below it.'
+        : `so someone else could replace the file. Fix it with: chmod go-w ${paths[i]}, or use a path only you can write to.`));
     }
   }
 }
@@ -63,8 +65,9 @@ function checkCanonicalDirectory(file, dir) {
  * modes, and nothing is checked there.
  * @param {string} file the path the user named, for messages
  * @param {string} dir
+ * @param {boolean} [creating] whether a directory is created in it now
  */
-function checkDirectory(file, dir) {
+function checkDirectory(file, dir, creating) {
   if (IS_WINDOWS) return;
   const absolute = path.resolve(dir);
   let real;
@@ -73,7 +76,7 @@ function checkDirectory(file, dir) {
   } catch (e) {
     throw new RewriteError(`cannot check the directory of ${file}: ${/** @type {any} */ (e).code}`);
   }
-  checkCanonicalDirectory(file, real);
+  checkCanonicalDirectory(file, real, creating);
   for (const prefix of prefixes(absolute)) {
     if (fs.lstatSync(prefix).isSymbolicLink()) checkCanonicalDirectory(file, fs.realpathSync(path.dirname(prefix)));
   }
@@ -162,13 +165,17 @@ function sameSnapshot(a, b) {
 }
 
 /**
- * Creates `dir` at 0700 if it is missing, below a directory that passes the checks.
+ * Creates `dir` at 0700 if it is missing, below a directory that passes the checks. That may be a
+ * sticky one such as /tmp. Somebody else can create the same name there first, so the result is
+ * checked like any other directory.
  * @param {string} dir
  */
 export function ensureDirectory(dir) {
-  const existing = /** @type {string} */ (prefixes(path.resolve(dir)).findLast((p) => fs.existsSync(p)));
-  checkDirectory(dir, existing);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const absolute = path.resolve(dir);
+  const existing = /** @type {string} */ (prefixes(absolute).findLast((p) => fs.existsSync(p)));
+  checkDirectory(dir, existing, existing !== absolute);
+  fs.mkdirSync(absolute, { recursive: true, mode: 0o700 });
+  checkDirectory(dir, absolute);
 }
 
 /**

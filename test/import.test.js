@@ -129,6 +129,26 @@ test('import refuses an output directory another local user can modify', { skip:
   assert.deepEqual(fs.readdirSync(outDir), []);
 });
 
+test('import creates a private output directory below a sticky one, such as /tmp', { skip: IS_WINDOWS && 'POSIX permissions' }, (t) => {
+  const shared = tmpdir();
+  const from = path.join(tmpdir(), 'claude.json');
+  const out = path.join(shared, 'new-private-dir', 'servers.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  fs.chmodSync(shared, 0o1777);
+  t.after(() => fs.chmodSync(shared, 0o700));
+
+  const r = runImport(['--from', from, '--out', out]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.statSync(path.dirname(out)).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+
+  const direct = runImport(['--from', from, '--out', path.join(shared, 'servers.json')]);
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr, /shared with other users/);
+  assert.doesNotMatch(direct.stderr, /chmod/);
+  assert.deepEqual(fs.readdirSync(shared), ['new-private-dir']);
+});
+
 test('import leaves an output file alone that was saved after it was backed up', async (t) => {
   const dir = tmpdir();
   const from = path.join(dir, 'claude.json');
