@@ -30,6 +30,21 @@ test('token shapes are redacted', () => {
   for (const [input, want] of Object.entries(cases)) assert.equal(redact(input), want, input);
 });
 
+test('a sentence that starts with Token or Basic survives, a credential after them does not', () => {
+  for (const s of ['Token expired, sign in again', 'Token expired.', 'Basic authentication failed', 'Token Invalid']) assert.equal(redact(s), s);
+  const cases = {
+    'Basic dXNlcjpwYXNz': 'Basic [redacted]',
+    'Basic dXNlcjpwYXNzdw==': 'Basic [redacted]',
+    'Token abc123': 'Token [redacted]',
+    'Token abcdefghijklmnopqrst': 'Token [redacted]',
+    'Token some-value': 'Token [redacted]',
+    'Bearer expired': 'Bearer [redacted]',
+    'authorization: Basic abcdefgh': 'authorization: Basic [redacted]',
+  };
+  for (const [input, want] of Object.entries(cases)) assert.equal(redact(input), want, input);
+  for (const s of ['Authorization: Token abcdefgh', '{"Authorization": "Token abcdefgh"}', "authorization=Token abcdefgh"]) assert.ok(!redact(s).includes('abcdefgh'), redact(s));
+});
+
 test('ordinary text and absolute paths survive', () => {
   for (const s of [
     'Server started on port 8080',

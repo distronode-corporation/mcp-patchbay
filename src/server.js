@@ -91,6 +91,9 @@ export class Patchbay {
     this.listWaiters = new Set();
     /** @type {string[]} */
     this.autostarted = [];
+    this.autostartRan = false;
+    /** Every child whose process has not been seen to exit, the ones being stopped included. @type {Set<Child>} */
+    this.children = new Set();
     this.initialized = false;
     this.closed = false;
     const ready = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
@@ -574,6 +577,8 @@ export class Patchbay {
     });
     slot.child = child;
     slot.lastChild = child;
+    child.on('spawn', () => { this.children.add(child); });
+    child.on('exit', () => { this.children.delete(child); });
     child.on('auth-url', (url) => this.#onAuthUrl(slot, child, url));
     child.on('exit', (info) => this.#onChildExit(slot, child, info));
     child.on('tools-changed', () => { void this.#relist(slot, child); });
@@ -640,7 +645,7 @@ export class Patchbay {
     else if (err instanceof McpError && err.code === ErrorCode.RequestTimeout) msg = `did not finish starting within ${Math.round(timeout / 1000)} s`;
     // No "exited during startup" here: an unexpected exit sets slot.exitError, used instead.
     else msg = err.message.replace(/^MCP error -?\d+: /, '');
-    const last = child.stderrTail(1)[0];
+    const last = child.stderrReason();
     if (last) msg += `; last stderr: ${last}`;
     return redact(msg, child.secrets);
   }
@@ -654,7 +659,7 @@ export class Patchbay {
     if (info.expected || slot.child !== child) return;
     const msg = info.signal ? `exited on signal ${info.signal}` : `exited with code ${info.code}`;
     const describe = () => {
-      const last = child.stderrTail(1)[0];
+      const last = child.stderrReason();
       return redact(last ? `${msg}; last stderr: ${last}` : msg, child.secrets);
     };
     if (slot.state !== 'on') {
@@ -843,6 +848,9 @@ export class Patchbay {
 
   /** @param {number} waitMs */
   async autostart(waitMs) {
+    // A client may initialize again; its servers run already, or were switched off since.
+    if (this.autostartRan) return;
+    this.autostartRan = true;
     const names = autostartFor(this.config, this.projectDir).filter((n) => this.slots.get(n)?.entry.policy !== 'deny');
     this.autostarted = names;
     if (!names.length) return;
@@ -872,8 +880,8 @@ export class Patchbay {
     this.closed = true;
     const pending = [];
     // None of these throw: killNow signals inside a try, and the others only read.
-    for (const slot of this.slots.values()) {
-      const pid = slot.child?.killNow();
+    for (const child of this.children) {
+      const pid = child.killNow();
       if (pid) pending.push({ pid, start: processStartTime(pid), file: this.pidFiles?.enabled ? this.pidFiles.file(pid) : undefined });
     }
     killGroupsLater(pending);

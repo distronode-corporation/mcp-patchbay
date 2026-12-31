@@ -128,6 +128,29 @@ test('import refuses an output directory another local user can modify', { skip:
   assert.deepEqual(fs.readdirSync(outDir), []);
 });
 
+test('import names the settings it could not copy, without their values', () => {
+  const dir = tmpdir();
+  const from = path.join(dir, 'claude.json');
+  fs.writeFileSync(from, JSON.stringify({ mcpServers: {
+    'example-remote': { type: 'http', url: 'https://mcp.example.com/mcp', headers: {}, headersHelper: '/path/to/helper', oauth: { clientId: 'example-client' } },
+    'example-files': { command: 'node', args: [], env: {}, timeout: 5000 },
+    'example-plain': { type: 'stdio', command: 'node', cwd: dir },
+  } }));
+  const r = runImport(['--from', from, '--out', path.join(dir, 'servers.json')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Not copied, because the patchbay has no such setting:\n {2}example-remote: headersHelper, oauth\n {2}example-files: timeout\n[^ ]/m);
+  assert.ok(!r.stdout.includes('example-client') && !r.stdout.includes('/path/to/helper'));
+});
+
+test('import reads a Claude config that starts with a byte order mark', () => {
+  const dir = tmpdir();
+  const from = path.join(dir, 'claude.json');
+  fs.writeFileSync(from, `\uFEFF${JSON.stringify({ mcpServers: { 'example-files': { command: 'node' } } })}`);
+  const r = runImport(['--from', from, '--out', path.join(dir, 'servers.json')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('Not copied'));
+});
+
 test('import reports a file it cannot write in one line', () => {
   const dir = tmpdir();
   const from = path.join(dir, 'claude.json');

@@ -210,6 +210,33 @@ test('a configured cwd that does not exist is refused before spawning', async ()
   await assert.rejects(second.start(5000), /the configured cwd does not exist or is not a directory/);
 });
 
+test('stdout: a very long line is read in one pass, whatever the number of pieces', async () => {
+  const MiB = 1024 * 1024;
+  const code = `process.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"text":"' + 'x'.repeat(${48 * MiB}) + '"}}\\n{"jsonrpc":"2.0","id":2,"result":{}}\\n')`;
+  const t = nodeTransport(code, { maxLine: 64 * MiB });
+  const seen = [];
+  t.onmessage = (m) => seen.push([m.id, m.result.text?.length]);
+  await t.start();
+  const began = Date.now();
+  await until(() => seen.length === 2, 60000);
+  // It took about 10 s when every piece searched the whole line again, and takes well under 1 s.
+  assert.ok(Date.now() - began < 5000, `took ${Date.now() - began} ms`);
+  assert.deepEqual(seen, [[1, 48 * MiB], [2, undefined]]);
+});
+
+test('stderrReason is the last line that names an error, else the last line', async () => {
+  const reason = async (...lines) => {
+    const { child } = childOf(scriptedEntry({}));
+    child.transport = /** @type {any} */ ({ stderr: { lines: () => lines } });
+    return child.stderrReason();
+  };
+  assert.equal(await reason('/path/to/x.js:1', 'throw new Error("no key")', '^', '', 'Error: no key', '    at x.js:1:7', '', 'Node.js v24.24.0'), 'Error: no key');
+  assert.equal(await reason('TypeError [ERR_X]: first', 'node:fs.Error: second', 'bye'), 'TypeError [ERR_X]: first');
+  assert.equal(await reason('Traceback (most recent call last):', '  File "x.py", line 1', 'json.decoder.JSONDecodeError: Expecting value'), 'json.decoder.JSONDecodeError: Expecting value');
+  assert.equal(await reason('starting', 'cannot open the port'), 'cannot open the port');
+  assert.equal(await reason(), undefined);
+});
+
 test('listTools follows nextCursor across pages and stops on a cursor that repeats', async (t) => {
   const { child } = childOf(scriptedEntry({ SCRIPTED_PAGES: 'a,b|c|d' }));
   t.after(() => child.close());

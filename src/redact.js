@@ -21,8 +21,11 @@ const RULES = [
   // URL query strings: keep the path, drop everything from ? to whitespace, quote or #. The
   // query is optional so a url without one is consumed whole, not rescanned from each scheme.
   [/\b((?:https?|wss?|ftp|file):\/\/[^\s?#'"<>]*)(\?[^\s#'"<>]*)?/gi, (m, url, query) => (query ? `${url}?${R}` : m)],
-  // Authorization schemes
-  [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
+  // Authorization schemes. "Basic" and "Token" also start ordinary sentences ("Token expired"), so
+  // outside an Authorization header a short word of letters alone after them is left alone.
+  [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
+  [/\b(authorization"?\s*[=:]\s*"?(?:Basic|Token))\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${R}`],
+  [/\b(Basic|Token)\s+(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1 ${R}`],
   // "key": "value" in JSON-ish text
   [new RegExp(`("${SECRET_KEY}"\\s*:\\s*")[^"]*(")`, 'gi'), `$1${R}$2`],
   // key=value / key: value

@@ -280,6 +280,8 @@ mcp-patchbay import --from ~/.claude.json --project /path/to/project --out ~/.co
 - **Skips.** It skips, and reports, servers it cannot host: `claude.ai …` connectors,
   `plugin:…` servers, `claude-in-chrome`, `ws` transports, names that are invalid here, and the
   patchbay itself.
+- **Settings without a counterpart**, such as `headersHelper` or `oauth`, are not copied; it names
+  them, so check whether that server still works.
 - **Output.** It replaces the output file and does not merge with servers already in it. It
   backs up an existing output file to `<out>.bak-<timestamp>` first, so you can merge by hand. It writes the
   file at mode 0600, and never prints env or header values. On macOS and Linux it stops if somebody

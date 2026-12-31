@@ -28,6 +28,20 @@ All notable changes to this project are documented here. The format follows
   it had.
 - A server that announces a changed tool list every time it is asked for it is asked once a
   second. It used to be asked again at once, without end.
+- A long answer from a hosted server is read in one pass. A line of 60 MiB took about 15 seconds,
+  in which no other server was served.
+- A client that sends `initialize` a second time no longer gets every autostart server twice.
+- A session that ends while a server is being switched off no longer leaves that server's process
+  running until the next start.
+- `doctor` stops the server it is testing when it is interrupted, for example with Ctrl-C.
+- The error of a server that crashes at startup quotes the line that names the error. For Node
+  servers it was always the last line, `Node.js v24.24.0`.
+- `import` lists the settings of a server that it could not copy, such as `headersHelper` and
+  `oauth`. It used to leave them out without a word.
+- JSON files that start with a byte order mark, which some Windows editors write, are read. They
+  were refused as not valid JSON.
+- Messages such as `Token expired` and `Basic authentication failed` are no longer shown as
+  `Token [redacted]` and `Basic [redacted] failed`.
 - One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
 
 ### Changed

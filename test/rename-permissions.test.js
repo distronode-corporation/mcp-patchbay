@@ -256,6 +256,17 @@ test('CLI --write refuses settings in a shared directory before backup or replac
   assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
 });
 
+test('a byte order mark at the start of the settings is read over, and kept', () => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '\uFEFF{"permissions":{"allow":["mcp__example__read"]}}', { mode: 0o600 });
+  const r = spawnSync(process.execPath, [CLI, 'rename-permissions', file, '--write'], { encoding: 'utf8', env: noConfig() });
+  assert.equal(r.status, 0, r.stderr);
+  const text = fs.readFileSync(file, 'utf8');
+  assert.equal(text[0], '\uFEFF');
+  assert.deepEqual(JSON.parse(text.slice(1)).permissions.allow, ['mcp__example__read', 'mcp__patchbay__example__read']);
+});
+
 test('--write reports a backup that cannot be made in one line, and leaves the file as it was', async (t) => {
   const dir = tmpdir();
   const file = path.join(dir, 'settings.json');

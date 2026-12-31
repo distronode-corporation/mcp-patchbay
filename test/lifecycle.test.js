@@ -126,6 +126,29 @@ test('a last stderr line without a newline is quoted in the start error', async 
   assert.match(r.text, /last stderr: boom!"/);
 });
 
+test('the error of a Node server that throws at startup names the error, not the Node version', async (t) => {
+  const crash = { policy: 'allow', command: process.execPath, args: ['-e', 'throw new TypeError("the example setting is missing")'] };
+  const pb = await startPatchbay({ config: { version: 1, servers: { crash } } });
+  t.after(() => pb.close());
+  const r = await pb.own('enable', { name: 'crash' });
+  assert.equal(r.isError, true);
+  assert.match(r.data.error, /exited with code 1; last stderr: TypeError: the example setting is missing$/);
+});
+
+test('a session that ends while a server is being switched off leaves no process behind', { skip: POSIX_ONLY }, async (t) => {
+  const pb = await startPatchbay({ config: { version: 1, servers: { stubborn: fake({ tools: 'pid', env: { FAKE_IGNORE_SIGTERM: '1' } }) } } });
+  t.after(() => pb.close());
+  await pb.own('enable', { name: 'stubborn' });
+  const childPid = JSON.parse((await pb.call('stubborn__pid')).content[0].text).pid;
+  t.after(() => { try { process.kill(-childPid, 'SIGKILL'); } catch { /* gone */ } });
+  pb.own('disable', { name: 'stubborn' }).catch(() => {}); // takes 2 s: the server ignores SIGTERM
+  await waitFor(async () => (await pb.state('stubborn')).state === 'off');
+  assert.ok(isAlive(childPid));
+  process.kill(pb.pid, 'SIGTERM');
+  await waitFor(() => !isAlive(pb.pid), 2000, 5);
+  await waitFor(() => !isAlive(childPid), 1500, 10);
+});
+
 test('the start error quotes the last stderr line after a lot of stderr output', async (t) => {
   const pb = await startPatchbay({ config: { version: 1, servers: { dies: fake({ env: { FAKE_STDERR_BULK: '1048576', FAKE_STDERR_TAIL: 'boom!', FAKE_EXIT_ON_START: '1' } }) } } });
   t.after(() => pb.close());

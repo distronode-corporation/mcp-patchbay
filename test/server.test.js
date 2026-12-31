@@ -96,6 +96,19 @@ test('whenClientReady waits for the client, and gives up after 30 s without one'
   assert.equal(await never, false);
 });
 
+test('a client that initializes again does not start the autostart servers a second time', async (t) => {
+  const { pb, client, call } = await connected(t, { auto: scripted(), other: scripted() }, { config: { autostart: { default: ['auto', 'other'] } } });
+  const { child } = pb.slots.get('auto');
+  assert.equal(pb.children.size, 2);
+  await call('disable', { name: 'other' });
+  const { InitializeResultSchema } = await import('@modelcontextprotocol/sdk/types.js');
+  const again = { method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'again', version: '1.0.0' } } };
+  await client.request(/** @type {any} */ (again), InitializeResultSchema);
+  assert.equal(pb.slots.get('auto').child, child);
+  assert.equal(pb.slots.get('other').state, 'off');
+  assert.deepEqual([...pb.children], [child]);
+});
+
 test('a protocol error from the client is logged at debug level', async (t) => {
   const { clientSide, lines } = await connected(t, {});
   await clientSide.send({ jsonrpc: '2.0', id: 4242, result: {} });

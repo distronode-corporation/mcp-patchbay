@@ -9,7 +9,7 @@ import { Child } from './children.js';
 import { ConfigError, EX_CONFIG, loadConfig, resolveConfigPath } from './config.js';
 import { createLogger } from './log.js';
 import { ENABLE_CONFIRM_CLIENT_NAME, scanSettings, settingsFiles } from './permissions.js';
-import { PidFiles, pidDirFor } from './process.js';
+import { killGroupsLater, PidFiles, pidDirFor, processStartTime } from './process.js';
 import { redact } from './redact.js';
 
 const STDIO_BUDGET_MS = 60000;
@@ -98,6 +98,16 @@ export async function runDoctor(argv, io = {}) {
   const log = createLogger({ write: (s) => err(s) });
   const pidFiles = new PidFiles(pidDirFor(process.env), log);
   let failed = 0;
+  /** @type {Child | undefined} */
+  let current;
+  // A child leads its own process group, so Ctrl-C reaches only us.
+  const stop = () => {
+    const pid = current?.killNow();
+    if (pid) killGroupsLater([{ pid, start: processStartTime(pid), file: pidFiles.file(pid) }]);
+    process.exit(130);
+  };
+  const signals = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']);
+  for (const s of signals) process.on(s, stop);
   for (const name of config.order) {
     const entry = config.servers[name];
     if (entry.policy === 'deny') {
@@ -109,6 +119,7 @@ export async function runDoctor(argv, io = {}) {
       continue;
     }
     const child = new Child({ entry, oauth: config.oauth, clientCapabilities: {}, log, pidFiles });
+    current = child;
     child.on('auth-url', () => err(`${name}: needs a sign-in; mcp-remote should open your browser (waiting up to ${config.oauth.authTimeoutSeconds} s)\n`));
     const budget = entry.kind === 'url' ? config.oauth.authTimeoutSeconds * 1000 + 60000 : STDIO_BUDGET_MS;
     try {
@@ -126,5 +137,6 @@ export async function runDoctor(argv, io = {}) {
       await child.close().catch(() => {});
     }
   }
+  for (const s of signals) process.removeListener(s, stop);
   return failed || findings ? 1 : 0;
 }

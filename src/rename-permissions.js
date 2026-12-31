@@ -5,7 +5,7 @@
 // `mcp-patchbay rename-permissions`: add mcp__patchbay__ twins of existing MCP permission rules.
 // Never removes or reorders a rule. See SPEC.md §10.
 import fs from 'node:fs';
-import { ConfigError, EX_CONFIG, jsonSyntaxMessage, loadConfig, resolveConfigPath } from './config.js';
+import { ConfigError, EX_CONFIG, jsonSyntaxMessage, loadConfig, resolveConfigPath, withoutBom } from './config.js';
 import { RewriteError, backup, readForRewrite, writeAtomic } from './fsutil.js';
 import { CLIENT_PREFIX, MAX_CLIENT_NAME, isValidSegment } from './naming.js';
 import { ruleMatchesEnableConfirm } from './permissions.js';
@@ -123,13 +123,15 @@ export async function runRenamePermissions(argv) {
       throw e;
     }
   }
+  let raw;
   let text;
   let settings;
   /** @type {{content: Buffer, mode: number} | undefined} */
   let original;
   try {
     if (write) original = readForRewrite(file);
-    text = original ? original.content.toString('utf8') : fs.readFileSync(file, 'utf8');
+    raw = original ? original.content.toString('utf8') : fs.readFileSync(file, 'utf8');
+    text = withoutBom(raw);
   } catch (e) {
     if (e instanceof RewriteError) {
       process.stderr.write(`rename-permissions: ${e.message}\n`);
@@ -168,7 +170,8 @@ export async function runRenamePermissions(argv) {
   try {
     bak = backup(file, original.mode, original);
     const indent = /^\{\n(\s+)/.exec(text)?.[1] ?? '  ';
-    writeAtomic(file, JSON.stringify(settings, null, indent) + (text.endsWith('\n') ? '\n' : ''), original.mode);
+    const bom = raw.slice(0, raw.length - text.length); // kept, if there was one
+    writeAtomic(file, bom + JSON.stringify(settings, null, indent) + (text.endsWith('\n') ? '\n' : ''), original.mode);
   } catch (e) {
     process.stderr.write(`rename-permissions: ${/** @type {Error} */ (e).message}\n`);
     return 1;

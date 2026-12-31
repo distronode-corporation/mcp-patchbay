@@ -60,7 +60,8 @@ MCP client (e.g. Claude Code)  ⇄ stdio ⇄  mcp-patchbay  ⇄ stdio ⇄  child
    **[review fix]** For invalid JSON the message is only `config <file> is not valid JSON (line L,
    column C)`. The parser's own message is never shown, because Node quotes the text around the
    error (`Unexpected token 'g', ..."B_TOKEN": ghp_abc"...`), and that text may be a secret. The
-   same applies to `import --from` and to the settings file of `rename-permissions`.
+   same applies to `import --from` and to the settings file of `rename-permissions`. A byte order
+   mark at the start of any of these files is ignored; `rename-permissions --write` keeps it.
 
 ### 2.2 Schema (strict)
 
@@ -187,7 +188,7 @@ The client's `initialize` request is handled by a wrapper. It runs the SDK's own
 `_oninitialize`, so the client capabilities get recorded. It then starts the autostart set in
 parallel, waits up to **15 s** for it, and returns the result with `instructions` attached.
 Autostart children that are still starting after 15 s keep starting in the background; when they
-come up they publish their tools with `list_changed`.
+come up they publish their tools with `list_changed`. A second `initialize` starts nothing.
 
 The text has three parts:
 
@@ -306,7 +307,9 @@ error messages re-thrown from children. In order:
    though mcp-remote logs `Connecting to remote server: <url>` to stderr.
 2. URL userinfo: `scheme://user:pass@` → `scheme://[redacted]@`.
 3. URL query strings: `?…` up to whitespace, a quote or `#` → `?[redacted]`.
-4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` likewise.
+4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` and `Token <x>` likewise, except where `<x>` is a
+   word of at most 15 letters, lower case after the first, outside an `Authorization` header
+   (`Token expired`).
 5. `key=value` and `"key": "value"` where key matches
    `token|secret|password|passwd|api[_-]?key|authorization|cookie|session`.
 6. Known prefixes: `sk-…`, `sk_live_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`,
@@ -400,7 +403,8 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
   refused, never used in part: the server fails to start, or on a re-list keeps the tools it had.
   The errors are `the server's tool list did not end within 60 s`, `the server lists more than 5000
   tools` and `the server's tool list is longer than 16777216 characters`.
-- `lastError` is a redacted one-line message, plus the last stderr line when there is one.
+- `lastError` is a redacted one-line message, plus a stderr line when there is one: the last
+  of the kept lines that reads like `TypeError: ...`, else the last one.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
   and removes its pidfile. 500 ms later it sends SIGKILL to that group, unless a process with the
@@ -484,7 +488,7 @@ browser itself (not after three unanswered sign-ins, or right after another one)
   `Get-CimInstance Win32_Process` on Windows.
 - **Shutdown** on SIGINT, SIGTERM, SIGHUP (POSIX), SIGBREAK (Windows), stdin `end`/`close`, or
   `EPIPE` on stdout: synchronously, for every
-  child, `process.kill(-pid, "SIGTERM")` on POSIX, or on Windows a detached, unref'd
+  child that has not been seen to exit (also one that is being stopped), `process.kill(-pid, "SIGTERM")` on POSIX, or on Windows a detached, unref'd
   `taskkill /T /F /PID`. On POSIX it then spawns one detached, unref'd helper (`node -e`) that,
   500 ms later, sends SIGKILL to each of those groups. It skips a group whose leader pid now
   belongs to a process with a different start time (Linux). Then it removes the pidfiles of the
@@ -529,7 +533,8 @@ mcp-patchbay --help | --version
     rename. If the file was replaced in the meantime, it is left alone and the command exits 1. The output is checked by the same validator as the config.
   - It writes `confirmVia: "host"` (§3.3), because the source is a Claude Code config and
     Claude Code asks the person before every tool call it has no rule for.
-  - It prints names, policies, kinds and skips, but never env or header values.
+  - It prints names, policies, kinds, skips and the names of settings it could not copy (such as
+    `headersHelper`), but never env or header values.
 - **doctor**: validates the config (exit 78 on error).
   - It prints `confirmVia`, then reads Claude Code's `~/.claude/settings.json` and
     `settings.local.json`, plus `<dir>/.claude/settings.json` and `settings.local.json` with
@@ -543,7 +548,8 @@ mcp-patchbay --help | --version
   - `--no-start` stops here. Otherwise, for each `allow` server, or every
   non-`deny` server with `--all`, it starts the server with a 60 s budget (the auth timeout + 60 s
   for `url`), prints `name: ok, N tools` or `name: failed: <first error, redacted>`, then stops it.
-  It exits 1 if any server failed or any warning was printed.
+  It exits 1 if any server failed or any warning was printed. On SIGINT, SIGTERM or SIGHUP it stops
+  the server it is testing, as in §9, and exits 130.
 - **rename-permissions**: for each list in `permissions.allow`, `ask` and `deny`:
   - `mcp__X__tool` adds `mcp__patchbay__<seg(X)>__tool`, and `mcp__X` adds
     `mcp__patchbay__<seg(X)>__*`. `seg` is that server's `prefix`, or `X` if it has none. The

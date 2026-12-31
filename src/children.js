@@ -235,9 +235,13 @@ export class ChildProcessTransport {
 
   /** @param {string} chunk */
   #onStdout(chunk) {
+    // Only the new part can hold the next newline. Searching a long line again for every chunk
+    // took seconds, in which no other server was served.
+    let from = this.oversized ? 0 : this.outBuf.length;
     this.outBuf += this.oversized ? this.#discard(this.oversized, chunk) : chunk;
     let i;
-    while ((i = this.outBuf.indexOf('\n')) !== -1) {
+    while (chunk.includes('\n') && (i = this.outBuf.indexOf('\n', from)) !== -1) {
+      from = 0;
       const line = this.outBuf.slice(0, i).replace(/\r$/, '');
       this.outBuf = this.outBuf.slice(i + 1);
       if (!line.trim()) continue;
@@ -365,7 +369,7 @@ export class ChildProcessTransport {
 
 /**
  * One running child: process, transport and SDK Client.
- * Events: 'auth-url' (url), 'exit' ({code, signal, expected}), 'tools-changed'.
+ * Events: 'spawn', 'auth-url' (url), 'exit' ({code, signal, expected}), 'tools-changed'.
  */
 export class Child extends EventEmitter {
   /**
@@ -454,7 +458,10 @@ export class Child extends EventEmitter {
         if (watchAuth) this.#watchAuth(raw);
         log.debug(`[${entry.name}] ${raw}`, this.secrets);
       },
-      onSpawn: (pid) => this.o.pidFiles?.record(pid),
+      onSpawn: (pid) => {
+        this.o.pidFiles?.record(pid);
+        this.emit('spawn');
+      },
       onExit: (info) => {
         const pid = this.transport?.pid;
         if (pid) {
@@ -581,6 +588,16 @@ export class Child extends EventEmitter {
 
   stderrTail(n = 5) {
     return this.transport?.stderr.lines(n) ?? [];
+  }
+
+  /**
+   * The stderr line that best says why the child died: the last one that reads like
+   * `TypeError: ...`, else the last one. Node ends a crash with a stack trace and its version.
+   * @returns {string | undefined}
+   */
+  stderrReason() {
+    const lines = this.stderrTail(20);
+    return lines.findLast((l) => /^(?:Uncaught )?[\w.]*(?:Error|Exception)\b[^:]*: /.test(l)) ?? lines.at(-1);
   }
 
   noiseTail(n = 20) {
