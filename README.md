@@ -386,7 +386,9 @@ The full threat model is in [SECURITY-MODEL.md](SECURITY-MODEL.md). In short:
     process group to address, and killing the exited pid could hit a process that reused it.
   - `.cmd` shims such as `npx` cannot be spawned directly. Use
     `"command": "cmd", "args": ["/c", "npx", ...]`.
-  - Command-line checks for reaping use PowerShell (`Get-CimInstance`).
+  - Command-line checks for reaping use PowerShell (`Get-CimInstance`). PowerShell also makes the
+    pidfile folder private at startup, which takes a moment; if it cannot, leftovers of an earlier
+    run are not cleaned up, and the log says so.
   - The signal tests are skipped.
 - **Config changes need a restart** of the patchbay.
 

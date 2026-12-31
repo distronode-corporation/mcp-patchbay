@@ -20,7 +20,7 @@ Who can do what, and which part of the patchbay stands in their way:
 | The agent, wrong or prompt-injected | Call the patchbay's tools with any arguments, as often as it likes, and ask the person to approve things. | It can only name configured servers: no tool adds a server, changes a command or runs anything else. `deny` is final, and `confirm` needs a person (below). |
 | A hosted server (a child) | Return any tool result, tool description or instructions; send requests to the client; print anything on stderr; crash or hang. | Its requests are attributed (`[<server>]`) and sampling is refused; its stderr is redacted before the patchbay repeats it; a crash marks only that server `failed`; startup has timeouts, and calls can be capped with `timeoutMs`. What its own code does with your privileges is out of scope (see Known gaps). |
 | A remote endpoint behind mcp-remote | Drive mcp-remote's sign-in flow and choose its sign-in URL. | Only mcp-remote, and only while it starts, can raise a sign-in prompt, and the prompt is labelled with the server's name. |
-| Another local user | Read the process list, write to shared directories such as `/tmp`. | Header values stay out of argv; the config and its directory are refused when others can write them (POSIX); pidfiles live in a 0700 directory the patchbay owns, and leftovers are killed only when pid, command line hash, process group and (Linux) start time all match. |
+| Another local user | Read the process list, write to shared directories such as `/tmp`. | Header values stay out of argv; the config and its directory are refused when others can write them (POSIX); pidfiles live in a directory private to you (mode 0700, or on Windows an access list with only you in it), and leftovers are killed only when pid, command line hash, process group (POSIX) and start time (Linux and Windows) all match. |
 
 Out of scope: a person who approves a server they should not, permission rules that approve
 `enable_confirm` without asking (`doctor` warns about them), and an attacker who can already
@@ -214,13 +214,15 @@ child deliberately leaking data.
 ## Process and file hygiene
 
 - Logs go to stderr only. stdout carries only MCP messages.
-- Pidfiles live in `${XDG_RUNTIME_DIR or tmp}/mcp-patchbay-<uid>/`, at mode 0700. The patchbay
-  refuses a directory it does not own. Pidfiles hold a SHA-256 of the child's command line, not
+- Pidfiles live in `${XDG_RUNTIME_DIR or tmp}/mcp-patchbay-<uid>/`, at mode 0700 (on Windows,
+  with an access list that names only you). The patchbay refuses a directory it does not own, and
+  then keeps no pidfiles. Pidfiles hold a SHA-256 of the child's command line, not
   the command line itself.
 - At startup, leftovers are killed only if their owning patchbay is gone **and** the pid still
-  runs the recorded command line **and** it still leads its own process group **and**, on
-  Linux, it has the recorded start time. Only the process group is signalled, never a bare pid.
-  This avoids killing a process that reused the pid. On other systems a reused pid that runs
+  runs the recorded command line **and** (POSIX) it still leads its own process group **and** (Linux
+  and Windows) it has the recorded start time. On POSIX only the process group is signalled, never
+  a bare pid.
+  This avoids killing a process that reused the pid. On macOS a reused pid that runs
   the identical command line as its own group leader would still match.
 - `import` writes its output at 0600, and backs up any file it replaces.
 - `rename-permissions` keeps the file's mode, and backs it up before writing.
@@ -241,7 +243,7 @@ child deliberately leaking data.
   generic call or exec tool (`server.js`; `test/enable.test.js`). A child gets the patchbay's
   environment plus its own entry's `env`, never another entry's (`test/isolation.test.js`).
   Files the patchbay writes are private: the starter config at 0600, its pidfile and OAuth
-  directories at 0700.
+  directories at 0700. On Windows only the pidfile directory is made private.
 - **Fail closed.** Only an explicit accept with `allow: true` turns on a `confirm` server;
   decline, cancel, a malformed answer, a timeout or a client without elicitation all mean no
   (`test/enable.test.js`). A config that others can write, has an unknown key, or names an
@@ -267,7 +269,7 @@ Mapped to the CWE Top 25 and the OWASP Top 10. Each line names the mechanism and
 | Insecure permissions and link following (CWE-276, CWE-59) | The config and its directory are refused when group- or world-writable or owned by someone else, a symlink is followed only to a target that passes the same checks, and the first run does not follow a dangling symlink (POSIX). | `test/config.test.js`, `test/first-run.test.js`, `test/fsutil.test.js` |
 | Exposure of secrets (CWE-200, CWE-532, CWE-214) | Everything the patchbay emits is redacted (patterns plus the entry's own values); header values are kept out of argv; pidfiles hold a hash of the command line. | `test/redact.test.js`, `test/auth.test.js`, `test/isolation.test.js` |
 | Inefficient regular expressions (CWE-1333) | The redaction patterns are bounded, and a test pins linear time on long inputs. | `test/redact.test.js` |
-| Signalling the wrong process (CWE-283, pid reuse) | Leftovers are killed only by process group, and only when owner, command line hash, process group and (Linux) start time match. | `test/lifecycle.test.js` |
+| Signalling the wrong process (CWE-283, pid reuse) | Leftovers are killed only by process group (POSIX), and only when owner, command line hash, process group and start time (Linux and Windows) match. | `test/lifecycle.test.js` |
 | Resource exhaustion by a child (CWE-400) | Startup timeouts, an optional per-server call cap (`timeoutMs`, off by default), a stderr ring buffer of the last 20 lines, and no automatic restarts. | `test/proxy.test.js`, `test/redact.test.js`, `test/isolation.test.js` |
 | Confused deputy through a child (CWE-441) | Child elicitations are prefixed `[<server>]`, sign-in prompts come only from mcp-remote while it starts, and sampling is refused. | `test/proxy.test.js`, `test/auth.test.js` |
 | Path traversal (CWE-22) | The agent never supplies a path; every path comes from the trusted config or the patchbay's own directories. | |

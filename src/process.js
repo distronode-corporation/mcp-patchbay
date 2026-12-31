@@ -11,6 +11,84 @@ import path from 'node:path';
 
 const IS_WINDOWS = process.platform === 'win32';
 
+// Windows ignores POSIX modes, so the pidfile directory is made private through its access list:
+// one inheritable full-control entry for the current user. The owner is checked before that; a
+// directory somebody else made is refused, not taken over. The owner may also be the one Windows
+// gives to what this user creates (the Administrators group, in an administrator's session).
+// Records in a directory that was not private before are discarded. Only .NET calls: the cmdlets
+// for access lists sit in a module that does not load when PSModulePath comes from PowerShell 7.
+const WINDOWS_PID_DIR_CHECK = String.raw`
+$ErrorActionPreference = 'Stop'
+try {
+  $allow = [Security.AccessControl.AccessControlType]::Allow
+  $full = [Security.AccessControl.FileSystemRights]::FullControl
+  $deleteChild = [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles
+  $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+  $inheritOnly = [Security.AccessControl.PropagationFlags]::InheritOnly
+  $link = [IO.FileAttributes]::ReparsePoint
+  $sidType = [Security.Principal.SecurityIdentifier]
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $me = $identity.User
+  function Test-Private($acl) {
+    $rules = @($acl.GetAccessRules($true, $true, $sidType))
+    if (-not $acl.GetOwner($sidType).Equals($me) -or -not $acl.AreAccessRulesProtected -or $rules.Count -ne 1) { return $false }
+    $r = $rules[0]
+    return $r.IdentityReference.Equals($me) -and $r.AccessControlType -eq $allow -and ($r.FileSystemRights -band $full) -eq $full -and ($r.InheritanceFlags -band $inherit) -eq $inherit
+  }
+  $dir = [IO.DirectoryInfo]::new($env:MCP_PATCHBAY_PID_DIRECTORY)
+  if (-not $dir.Exists -or ($dir.Attributes -band $link) -ne 0) { throw 'not a plain directory' }
+  $acl = $dir.GetAccessControl()
+  $owner = $acl.GetOwner($sidType)
+  if (-not $owner.Equals($me) -and -not $owner.Equals($identity.Owner)) { throw ('owned by ' + $owner.Value) }
+  # This user, SYSTEM, Administrators and TrustedInstaller.
+  $trusted = @($me.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+  for ($up = $dir.Parent; $null -ne $up; $up = $up.Parent) {
+    if (($up.Attributes -band $link) -ne 0) { throw ($up.FullName + ' is a link') }
+    foreach ($r in @($up.GetAccessControl().GetAccessRules($true, $true, $sidType))) {
+      if (($r.PropagationFlags -band $inheritOnly) -eq 0 -and $r.AccessControlType -eq $allow -and ($r.FileSystemRights -band $deleteChild) -ne 0 -and $trusted -notcontains $r.IdentityReference.Value) {
+        throw ('others may replace directories in ' + $up.FullName)
+      }
+    }
+  }
+  if (-not (Test-Private $acl)) {
+    if ($env:MCP_PATCHBAY_PID_DIRECTORY_HARDEN -ne '1') { throw 'no longer private' }
+    $private = [Security.AccessControl.DirectorySecurity]::new()
+    $private.SetOwner($me)
+    $private.SetAccessRuleProtection($true, $false)
+    $private.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, $full, $inherit, [Security.AccessControl.PropagationFlags]::None, $allow))
+    $dir.SetAccessControl($private)
+    foreach ($entry in $dir.GetFileSystemInfos()) { $entry.Delete() }
+    $dir.Refresh()
+    if (-not (Test-Private $dir.GetAccessControl())) { throw 'it cannot be made private' }
+  }
+} catch {
+  [Console]::Out.Write($_.Exception.Message)
+  exit 1
+}
+`;
+
+/**
+ * Windows: throws unless `dir` is private to the current user. It waits for PowerShell, so it is
+ * used at startup only, never when a child exits or the patchbay shuts down.
+ * @param {string} dir
+ * @param {boolean} harden make it private first, discarding what is in it
+ */
+function checkWindowsPidDirectory(dir, harden) {
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PID_DIR_CHECK], {
+      encoding: 'utf8',
+      env: { ...process.env, MCP_PATCHBAY_PID_DIRECTORY: dir, MCP_PATCHBAY_PID_DIRECTORY_HARDEN: harden ? '1' : '0' },
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 10000,
+      windowsHide: true,
+    });
+  } catch (e) {
+    // The script prints its reason. The error's own message would quote the whole script.
+    const err = /** @type {any} */ (e);
+    throw new Error(err.stdout || `cannot run PowerShell: ${err.code}`);
+  }
+}
+
 /** A per-user id usable in a directory name. */
 function userTag() {
   const uid = process.getuid?.();
@@ -32,50 +110,81 @@ export function pidDirFor(env = process.env) {
 }
 
 /**
- * The command line of a running process as the OS reports it, or null.
- * @param {number} pid
- * @returns {string | null}
+ * @typedef {{cmd: string, start?: string}} ProcessInfo the command line as the OS reports it, and
+ *   on Windows the creation time (Linux reads its start time with processStartTime)
  */
-export function commandLineOf(pid) {
+
+/** @param {string} out what processQuery's program printed @returns {ProcessInfo | null} */
+function parseProcess(out) {
+  const text = out.trim();
+  if (!text) return null;
+  if (!IS_WINDOWS) return { cmd: text };
+  const [start, ...cmd] = text.split('\n');
+  return { cmd: cmd.join('\n').trim(), start: start.trim() };
+}
+
+/** @param {number} pid @returns {ProcessInfo | null} */
+function processOf(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
     if (process.platform === 'linux') {
       const raw = fs.readFileSync(`/proc/${pid}/cmdline`);
-      const s = raw.toString('utf8').split('\0').filter((x) => x !== '').join(' ');
-      return s || null;
+      const cmd = raw.toString('utf8').split('\0').filter((x) => x !== '').join(' ');
+      return cmd ? { cmd } : null;
     }
-    const c = commandLineQuery(pid);
-    return execFileSync(c.file, c.args, { ...c.opts, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+    const c = processQuery(pid);
+    return parseProcess(execFileSync(c.file, c.args, { ...c.opts, stdio: ['ignore', 'pipe', 'ignore'] }));
   } catch {
     return null;
   }
 }
 
 /**
- * commandLineOf without blocking the event loop on ps / PowerShell (slow on Windows).
+ * processOf without blocking the event loop on ps / PowerShell (slow on Windows).
  * @param {number} pid
- * @returns {Promise<string | null>}
+ * @returns {Promise<ProcessInfo | null>}
  */
-export function commandLineOfAsync(pid) {
-  if (process.platform === 'linux' || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(commandLineOf(pid));
-  const c = commandLineQuery(pid);
+function processOfAsync(pid) {
+  if (process.platform === 'linux' || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(processOf(pid));
+  const c = processQuery(pid);
   // execFile reports most failures (ps or PowerShell missing, a timeout) to the callback, but
   // throws others from spawn (ELOOP, for a symlink loop on PATH).
   return new Promise((resolve) => {
     try {
-      execFile(c.file, c.args, c.opts, (err, out) => resolve(err ? null : String(out).trim() || null));
+      execFile(c.file, c.args, c.opts, (err, out) => resolve(err ? null : parseProcess(String(out))));
     } catch {
       resolve(null);
     }
   });
 }
 
-/** The ps / PowerShell query for a process's command line (not used on Linux). @param {number} pid */
-function commandLineQuery(pid) {
+/**
+ * The command line of a running process as the OS reports it, or null.
+ * @param {number} pid
+ * @returns {string | null}
+ */
+export function commandLineOf(pid) {
+  return processOf(pid)?.cmd ?? null;
+}
+
+/**
+ * commandLineOf without blocking the event loop.
+ * @param {number} pid
+ * @returns {Promise<string | null>}
+ */
+export async function commandLineOfAsync(pid) {
+  return (await processOfAsync(pid))?.cmd ?? null;
+}
+
+/** The ps / PowerShell query behind processOf (not used on Linux). @param {number} pid */
+function processQuery(pid) {
   if (IS_WINDOWS) {
+    // The creation time on the first line, then the command line; nothing if either is missing.
+    const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; `
+      + 'if ($p.CommandLine -and $p.CreationDate) { [Console]::Out.Write([string]$p.CreationDate.ToUniversalTime().Ticks + "`n" + $p.CommandLine) }';
     return {
       file: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+      args: ['-NoProfile', '-NonInteractive', '-Command', script],
       opts: { encoding: /** @type {const} */ ('utf8'), windowsHide: true, timeout: 10000 },
     };
   }
@@ -224,8 +333,8 @@ export function processGroupOf(pid) {
 
 /**
  * Is `pid` still the process a pidfile recorded? Its command line must hash to the recorded
- * value; on Linux its start time must equal the recorded one (a pidfile without it is not
- * trusted); on POSIX it must still lead its own process group, as the children we spawn do.
+ * value; on Linux and Windows its start time must equal the recorded one (a pidfile without it is
+ * not trusted); on POSIX it must still lead its own process group, as the children we spawn do.
  * @param {number} pid
  * @param {any} rec
  */
@@ -237,8 +346,9 @@ function isLeftover(pid, rec) {
   } else if (!IS_WINDOWS && processGroupOf(pid) !== pid) {
     return false;
   }
-  const cmd = commandLineOf(pid);
-  return Boolean(cmd && typeof rec.cmd === 'string' && hashCommandLine(cmd) === rec.cmd);
+  const p = processOf(pid);
+  if (IS_WINDOWS && (typeof rec.start !== 'string' || p?.start !== rec.start)) return false;
+  return Boolean(p && typeof rec.cmd === 'string' && hashCommandLine(p.cmd) === rec.cmd);
 }
 
 /** Pidfiles for the children of this patchbay process. */
@@ -264,13 +374,28 @@ export class PidFiles {
       fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       const st = fs.lstatSync(this.dir);
       if (!st.isDirectory()) throw new Error('not a directory');
-      if (!IS_WINDOWS) {
+      if (IS_WINDOWS) {
+        checkWindowsPidDirectory(this.dir, true);
+      } else {
         const uid = process.getuid?.();
         if (uid !== undefined && st.uid !== uid) throw new Error(`owned by uid ${st.uid}`);
         if ((st.mode & 0o777) !== 0o700) fs.chmodSync(this.dir, 0o700);
       }
       return true;
     } catch (e) {
+      this.log.warn(`pidfiles disabled: cannot use ${this.dir} (${/** @type {Error} */ (e).message})`);
+      return false;
+    }
+  }
+
+  /** Looked at again before a leftover is killed on its record's word (Windows; POSIX modes hold). */
+  #stillPrivate() {
+    if (!IS_WINDOWS) return true;
+    try {
+      checkWindowsPidDirectory(this.dir, false);
+      return true;
+    } catch (e) {
+      this.enabled = false;
       this.log.warn(`pidfiles disabled: cannot use ${this.dir} (${/** @type {Error} */ (e).message})`);
       return false;
     }
@@ -283,33 +408,35 @@ export class PidFiles {
 
   /**
    * Records a freshly spawned child. Reads its command line from the OS so the reaper can later
-   * compare like with like; only the hash is stored.
+   * compare like with like; only the hash is stored. A file that is already there is never
+   * replaced, unless this process wrote it.
    * @param {number} pid
    */
   record(pid) {
     if (!this.enabled) return;
-    const write = (cmd) => {
-      if (!cmd) return;
+    /** @param {ProcessInfo | null} p */
+    const write = (p) => {
+      if (!p) return;
       const f = this.file(pid);
       try {
-        const start = processStartTime(pid);
-        fs.writeFileSync(f, JSON.stringify({ v: 2, owner: process.pid, pid, cmd: hashCommandLine(cmd), ...(start ? { start } : {}), created: new Date().toISOString() }), { mode: 0o600 });
+        const start = p.start ?? processStartTime(pid);
+        fs.writeFileSync(f, JSON.stringify({ v: 2, owner: process.pid, pid, cmd: hashCommandLine(p.cmd), ...(start ? { start } : {}), created: new Date().toISOString() }), { flag: this.mine.has(f) ? 'w' : 'wx', mode: 0o600 });
         this.mine.add(f);
       } catch (e) {
         this.log.warn(`cannot write pidfile: ${/** @type {Error} */ (e).message}`);
       }
     };
     if (process.platform === 'linux') {
-      write(commandLineOf(pid));
+      write(processOf(pid));
     } else {
       // ps / PowerShell are slow; do not block the event loop for them. A child removed
       // meanwhile (it exited) gets no pidfile, and only the latest lookup for a pid is written.
       const n = ++this.lookups;
       this.pending.set(pid, n);
-      commandLineOfAsync(pid).then((cmd) => {
+      processOfAsync(pid).then((p) => {
         if (this.pending.get(pid) !== n) return;
         this.pending.delete(pid);
-        write(cmd);
+        write(p);
       });
     }
   }
@@ -335,7 +462,7 @@ export class PidFiles {
 
   /**
    * Kills leftovers of patchbay processes that died without cleaning up. A leftover is killed only
-   * if its owner is gone, it is still alive, and its command line hashes to the recorded value.
+   * if its owner is gone, it is still alive, and it is the process the record describes.
    * It gets SIGTERM, then SIGKILL after REAP_GRACE_MS if it is still the same process; its
    * pidfile is removed only after that, so a patchbay that dies meanwhile leaves it for the next.
    * @param {number} [graceMs]
@@ -358,15 +485,21 @@ export class PidFiles {
       }
       // Valid JSON that is not a record (null, a number, a list) is as unreadable as a parse error.
       if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) continue;
-      const owner = Number(rec.owner);
-      const pid = Number(rec.pid);
+      const owner = Number(m[1]);
+      const pid = Number(m[2]);
+      // The file's name says which process it is about; a record that says otherwise is not ours.
+      if (rec.owner !== owner || rec.pid !== pid) continue;
       if (owner === process.pid || pidAlive(owner)) continue;
       if (isLeftover(pid, rec)) {
+        if (!this.#stillPrivate()) return killed;
         killTree(pid, 'SIGTERM', { bare: false });
         killed++;
         this.log.info(`reaped leftover child pid ${pid} of dead patchbay pid ${owner}`);
         const t = setTimeout(() => {
-          if (isLeftover(pid, rec)) {
+          // Windows: taskkill /F was final, and another look would wait for PowerShell while the
+          // patchbay serves. A process that is somehow still there keeps its record for next time.
+          if (IS_WINDOWS && pidAlive(pid)) return;
+          if (!IS_WINDOWS && isLeftover(pid, rec)) {
             killTree(pid, 'SIGKILL', { bare: false });
             this.log.info(`leftover child pid ${pid} ignored SIGTERM; sent SIGKILL`);
           }

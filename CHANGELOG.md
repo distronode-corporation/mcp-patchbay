@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- On Windows, the clean-up of servers left over from an earlier run uses only records in a folder
+  that is private to the current user. The patchbay makes its own folder private at startup, and
+  discards what was in it if it was not. If that is not possible it keeps no records, stops
+  nothing, and says so in its log. A record now also holds the process's creation time, so a
+  reused process id is not mistaken for a leftover.
+
 ## 0.2.0 - 2026-12-26
 
 This version holds fixes only. There is no new command or setting.
