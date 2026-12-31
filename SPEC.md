@@ -524,7 +524,7 @@ mcp-patchbay --help | --version
   - Before anything is written, on POSIX, the output (and the file behind a symlink) must be a
     regular file that is owned by the user or root and not group- or world-writable, and so must be
     every directory above it. A sticky one such as `/tmp` is accepted when the next one down is the
-    user's or root's, or is created now (at 0700, and then checked as well). Otherwise the command
+    user's or root's, or is created now (each at 0700, and checked before the next). Otherwise the command
     exits 1 and names the path and the `chmod` that fixes it, or, for a sticky directory, says to
     use another one. This is stricter than §2.1, which looks only at the directory that holds the file. A
     dangling symlink is refused. Windows has no such modes, and only the "regular file" rule holds.

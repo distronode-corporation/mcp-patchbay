@@ -166,16 +166,23 @@ function sameSnapshot(a, b) {
 
 /**
  * Creates `dir` at 0700 if it is missing, below a directory that passes the checks. That may be a
- * sticky one such as /tmp. Somebody else can create the same name there first, so the result is
- * checked like any other directory.
+ * sticky one such as /tmp. Somebody else can create the same name there first, so each directory is
+ * created by itself and checked like any other before something is created in it.
  * @param {string} dir
  */
 export function ensureDirectory(dir) {
   const absolute = path.resolve(dir);
-  const existing = /** @type {string} */ (prefixes(absolute).findLast((p) => fs.existsSync(p)));
+  const paths = prefixes(absolute);
+  const existing = /** @type {string} */ (paths.findLast((p) => fs.existsSync(p)));
   checkDirectory(dir, existing, existing !== absolute);
-  fs.mkdirSync(absolute, { recursive: true, mode: 0o700 });
-  checkDirectory(dir, absolute);
+  for (const next of paths.slice(paths.indexOf(existing) + 1)) {
+    try {
+      fs.mkdirSync(next, { mode: 0o700 });
+    } catch (e) {
+      if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'EEXIST') throw e;
+    }
+    checkDirectory(dir, next);
+  }
 }
 
 /**
