@@ -205,9 +205,12 @@ class StateDirTests(unittest.TestCase):
         os.mkfifo(path)
         self.assertEqual(wg.approved("s1"), set())
         os.unlink(path)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("3")
-        self.assertEqual(wg.approved("s1"), set())
+        for damaged in ({"prod-example": False}, "prod-example", ["prod-example", 1], ["prod-example", ["x"]], 3, None):
+            with self.subTest(damaged=damaged):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(damaged, f)
+                self.assertEqual(wg.approved("s1"), set())
+                self.assertIn("prod-example", self.reason())
 
     def test_remember_writes_only_through_a_new_temporary_file(self):
         wg.state_dir()

@@ -143,8 +143,11 @@ def approved(session_id: str) -> set[str]:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
                 return set()
-            return set(json.load(f))
-    except (OSError, TypeError, ValueError):  # TypeError: JSON, but not a list
+            values = json.load(f)
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                return set()
+            return set(values)
+    except (OSError, ValueError):
         return set()
 
 

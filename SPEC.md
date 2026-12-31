@@ -398,11 +398,13 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
 - stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`, all its pages
   together. A configured `cwd` that does not exist fails the start with a clear message, before
   spawning.
-- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 16 Mi characters
+- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 8 Mi characters
   as JSON; each page is also one message, with the limit of §7.1. Above a limit the list is
-  refused, never used in part: the server fails to start, or on a re-list keeps the tools it had.
+  refused as a whole: the server fails to start, or on a re-list keeps the tools it had.
   The errors are `the server's tool list did not end within 60 s`, `the server lists more than 5000
-  tools` and `the server's tool list is longer than 16777216 characters`.
+  tools` and `the server's tool list is longer than 8388608 characters`. If a page names as the next
+  one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
+  there: the tools up to then are used, and the log warns once per started server, with its name.
 - `lastError` is a redacted one-line message, plus a stderr line when there is one: the last
   of the kept lines that reads like `TypeError: ...`, else the last one.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
@@ -530,7 +532,8 @@ mcp-patchbay --help | --version
     it. This is stricter than §2.1, which looks only at the directory that holds the file. A
     dangling symlink is refused. Windows has no such modes, and only the "regular file" rule holds.
   - The file is written at mode 0600 (and the dir at 0700 if created), through a temp file and a
-    rename. If the file was replaced in the meantime, it is left alone and the command exits 1. The output is checked by the same validator as the config.
+    rename. Just before the rename the file is compared with what was read for the backup; if it
+    was replaced or edited since, or created, it is left alone and the command exits 1. The output is checked by the same validator as the config.
   - It writes `confirmVia: "host"` (§3.3), because the source is a Claude Code config and
     Claude Code asks the person before every tool call it has no rule for.
   - It prints names, policies, kinds, skips and the names of settings it could not copy (such as
@@ -547,7 +550,7 @@ mcp-patchbay --help | --version
     code. A missing file is reported and skipped. It never quotes a settings file's text.
   - `--no-start` stops here. Otherwise, for each `allow` server, or every
   non-`deny` server with `--all`, it starts the server with a 60 s budget (the auth timeout + 60 s
-  for `url`), prints `name: ok, N tools` or `name: failed: <first error, redacted>`, then stops it.
+  for `url`), lists its tools within the 60 s of §7.3, prints `name: ok, N tools` or `name: failed: <first error, redacted>`, then stops it.
   It exits 1 if any server failed or any warning was printed. On SIGINT, SIGTERM or SIGHUP it stops
   the server it is testing, as in §9, and exits 130.
 - **rename-permissions**: for each list in `permissions.allow`, `ask` and `deny`:
@@ -565,7 +568,7 @@ mcp-patchbay --help | --version
     matches `mcp__patchbay__enable_confirm` (none can be formed, and a guard skips one if it were).
   - Without `--write` it is a dry run that prints a diff. With `--write` the file must pass the
     same checks as `import`'s output; what was read is saved as `<file>.bak-<ts>`, and the new
-    content is written atomically with the same mode.
+    content is written atomically with the same mode, unless the file has changed since it was read.
 
 ## 11. Known limits (v1)
 
@@ -573,7 +576,8 @@ mcp-patchbay --help | --version
 - No `logging` forwarding.
 - The patchbay sends the client all published tools in one answer. A client built on the SDK drops
   its connection when that answer is longer than 10 MiB, which the limits of §7 (9 MiB for one
-  message, 16 Mi characters for one server's list) do not rule out.
+  message, 8 Mi characters for one server's list) do not rule out: several servers together can
+  pass it, and so can one whose list has many characters of more than one byte.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.

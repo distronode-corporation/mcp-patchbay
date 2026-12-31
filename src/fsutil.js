@@ -123,9 +123,14 @@ function inspect(file) {
 }
 
 /**
+ * A file as it was at one moment: the file behind `file`, its content and its mode.
+ * @typedef {{target: string, stat: fs.Stats, content: Buffer, mode: number}} Snapshot
+ */
+
+/**
  * Reads a file that is about to be rewritten, through the one descriptor that is checked.
  * @param {string} file
- * @returns {{content: Buffer, mode: number}}
+ * @returns {Snapshot}
  */
 export function readForRewrite(file) {
   const { target, stat } = inspect(file);
@@ -135,10 +140,25 @@ export function readForRewrite(file) {
     const st = fs.fstatSync(fd);
     checkFile(file, st);
     if (!stat || !sameFile(stat, st)) throw new RewriteError(`refusing to write ${file}: it changed while it was being checked`);
-    return { content: fs.readFileSync(fd), mode: st.mode & 0o777 };
+    return { target, stat: st, content: fs.readFileSync(fd), mode: st.mode & 0o777 };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/**
+ * readForRewrite, or null when there is no file yet.
+ * @param {string} file
+ * @returns {Snapshot | null}
+ */
+export function snapshot(file) {
+  return inspect(file).stat ? readForRewrite(file) : null;
+}
+
+/** @param {Snapshot | null} a @param {Snapshot | null} b */
+function sameSnapshot(a, b) {
+  if (!a || !b) return a === b;
+  return a.target === b.target && sameFile(a.stat, b.stat) && a.mode === b.mode && a.content.equals(b.content);
 }
 
 /**
@@ -156,16 +176,14 @@ export function ensureDirectory(dir) {
  * does not exist.
  * @param {string} file
  * @param {number} [mode] mode for the backup (default: the original's)
- * @param {{content: Buffer, mode: number}} [read] what readForRewrite returned, when the file was
- *   read already: the backup then holds exactly that
+ * @param {Snapshot | null} [read] the file as it was read already: the backup then holds exactly that
  */
-export function backup(file, mode, read) {
-  if (!read && !inspect(file).stat) return null;
-  const { content, mode: original } = read ?? readForRewrite(file);
+export function backup(file, mode, read = snapshot(file)) {
+  if (!read) return null;
   const base = `${file}.bak-${stamp()}`;
   let bak = base;
   for (let i = 1; fs.existsSync(bak); i++) bak = `${base}-${i}`;
-  createFile(bak, content, mode ?? original);
+  createFile(bak, read.content, mode ?? read.mode);
   return bak;
 }
 
@@ -195,19 +213,19 @@ function createFile(file, content, mode) {
 /**
  * Writes `content` atomically (temp file + rename) with the given mode. A symlink is written
  * through (dotfile managers link settings files), not replaced, and the temp file never outlives
- * a failure.
+ * a failure. A file that is not as it was in `before` is left alone: somebody else, such as an
+ * editor, has saved it since.
  * @param {string} file
  * @param {string} content
  * @param {number} mode
+ * @param {Snapshot | null} [before] the file the new content was made from (default: as it is now)
  */
-export function writeAtomic(file, content, mode) {
-  const { target, stat } = inspect(file);
+export function writeAtomic(file, content, mode, before = snapshot(file)) {
+  const { target } = before ?? inspect(file);
   const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
   createFile(tmp, content, mode);
   try {
-    const now = inspect(file);
-    const same = now.target === target && (now.stat && stat ? sameFile(now.stat, stat) : now.stat === stat);
-    if (!same) throw new RewriteError(`refusing to write ${file}: it changed in the meantime`);
+    if (!sameSnapshot(snapshot(file), before)) throw new RewriteError(`refusing to write ${file}: it changed in the meantime`);
     fs.renameSync(tmp, target);
   } catch (e) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
