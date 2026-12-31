@@ -367,6 +367,11 @@ The full threat model is in [SECURITY-MODEL.md](SECURITY-MODEL.md). In short:
 
 - **Tools only.** v1 proxies tools. Resources, prompts, completions, logging and tasks of hosted
   servers are not available through the patchbay.
+- **Limits on what a server may send.** One message, such as the answer to a tool call, may be up to
+  9 MiB; a longer answer fails that call, and the server stays on. A server's whole tool list may
+  take 60 seconds and hold 5,000 tools and 16 Mi characters; above that the server does not start,
+  or keeps the tools it had. Clients built on the MCP SDK also stop at 10 MiB for the
+  list of all tools together.
 - **The patchbay must be registered as `patchbay`.** The 128-character rule and
   `rename-permissions` assume the client name prefix `mcp__patchbay__`.
 - **OAuth goes through mcp-remote.**

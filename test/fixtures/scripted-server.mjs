@@ -15,10 +15,12 @@
 //                         (JSON, default {}) as params
 //   SCRIPTED_LIST_DELAY_MS  delay every tools/list answer by this much
 //   SCRIPTED_LIST_FAIL=1  answer every tools/list after the first with an error
+//   SCRIPTED_LIST_NOTIFY=1  announce a changed list right after every tools/list answer
 //   SCRIPTED_ECHO=1       write `got <method>` to stderr for every message received
 //   SCRIPTED_HOLD=1       ignore SIGTERM and stdin closing; only SIGKILL ends it
 //   SCRIPTED_STDERR       lines written to stderr at startup ("|" separated)
 //   SCRIPTED_CALL_DELAY_MS  delay every tools/call answer by this much
+//   SCRIPTED_CALL_BYTES  answer every tools/call with a text of this many characters
 //   SCRIPTED_DEAF_MS      this long after initialized, stop reading stdin for good (stay alive)
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -76,9 +78,12 @@ rl.on('line', (line) => {
     const answer = lists > 1 && env.SCRIPTED_LIST_FAIL === '1'
       ? { id: m.id, error: { code: -32603, message: 'scripted: cannot list' } }
       : { id: m.id, result: { tools, ...(nextCursor ? { nextCursor } : {}) } };
-    later(Number(env.SCRIPTED_LIST_DELAY_MS ?? 0), () => send(answer));
+    later(Number(env.SCRIPTED_LIST_DELAY_MS ?? 0), () => {
+      send(answer);
+      if (env.SCRIPTED_LIST_NOTIFY === '1') later(5, () => send({ method: 'notifications/tools/list_changed' }));
+    });
   } else if (m.method === 'tools/call') {
-    later(Number(env.SCRIPTED_CALL_DELAY_MS ?? 0), () => send({ id: m.id, result: { content: [{ type: 'text', text: `called ${m.params.name}` }] } }));
+    later(Number(env.SCRIPTED_CALL_DELAY_MS ?? 0), () => send({ id: m.id, result: { content: [{ type: 'text', text: env.SCRIPTED_CALL_BYTES ? 'x'.repeat(Number(env.SCRIPTED_CALL_BYTES)) : `called ${m.params.name}` }] } }));
   } else if (m.id !== undefined && asked.has(m.id)) {
     process.stderr.write(`answer ${asked.get(m.id)} ${JSON.stringify(m.error ?? m.result)}\n`);
   } else if (m.method === 'ping') {

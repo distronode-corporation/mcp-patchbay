@@ -9,7 +9,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { FAKE, fake, startPatchbay, tmpdir, waitFor } from './helpers.js';
+import { FAKE, fake, ROOT, startPatchbay, tmpdir, waitFor } from './helpers.js';
 
 async function direct(env) {
   const transport = new StdioClientTransport({ command: process.execPath, args: [FAKE], env: { ...process.env, ...env }, stderr: 'ignore' });
@@ -171,6 +171,18 @@ test('protocol errors from a child keep their code and data, with a redacted mes
     assert.match(e.message, /\[redacted\]/);
     return true;
   });
+});
+
+test('an answer too long for the client fails its own call, and the session goes on', async (t) => {
+  const answering = (bytes) => ({ policy: 'allow', command: process.execPath, args: [path.join(ROOT, 'test', 'fixtures', 'scripted-server.mjs')], env: { SCRIPTED_PAGES: 'one', SCRIPTED_CALL_BYTES: String(bytes) } });
+  const MiB = 1024 * 1024;
+  const pb = await startPatchbay({ config: { version: 1, servers: { fits: answering(9 * MiB - 1000), long: answering(11 * MiB) } } });
+  t.after(() => pb.close());
+  await pb.own('enable', { name: 'fits' });
+  await pb.own('enable', { name: 'long' });
+  await assert.rejects(pb.call('long__one'), /the server sent an answer longer than 9437184 bytes, which was discarded/);
+  assert.equal((await pb.call('fits__one')).content[0].text.length, 9 * MiB - 1000);
+  assert.equal((await pb.state('long')).state, 'on');
 });
 
 test('per-server timeoutMs caps a call', async (t) => {

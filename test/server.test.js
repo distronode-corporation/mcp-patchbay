@@ -124,7 +124,7 @@ test('tools the patchbay cannot publish are listed as skipped by servers, enable
   const { call, logged } = await connected(t, { odd: scripted({ SCRIPTED_PAGES: `ok,${long}` }) });
   const enabled = parse(await call('enable', { name: 'odd' }));
   assert.equal(enabled.toolCount, 1);
-  assert.equal(enabled.skippedTools[0].tool, long);
+  assert.equal(enabled.skippedTools[0].tool, `${'x'.repeat(125)}...`, 'cut to 128 characters');
   assert.match(enabled.skippedTools[0].reason, /name too long/);
   assert.deepEqual(parse(await call('servers', {})).servers[0].skippedTools, enabled.skippedTools);
   assert.deepEqual(parse(await call('info', { name: 'odd' })).skippedTools, enabled.skippedTools);
@@ -288,6 +288,47 @@ test('tools/list_changed: ignored while starting, coalesced while re-listing, an
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(lists(), 3);
   assert.equal(pb.slots.get('eager').state, 'on');
+});
+
+test('a server that announces a change every time it is asked for its tools is asked once a second, also when it answers with an error', async (t) => {
+  const { pb } = patchbay(t, {
+    chatty: scripted({ SCRIPTED_LIST_NOTIFY: '1' }),
+    failing: scripted({ SCRIPTED_LIST_NOTIFY: '1', SCRIPTED_LIST_FAIL: '1' }),
+  });
+  const lists = { chatty: 0, failing: 0 };
+  for (const name of ['chatty', 'failing']) {
+    const slot = pb.slots.get(name);
+    assert.equal((await pb.startSlot(slot)).ok, true);
+    const list = slot.child.listTools.bind(slot.child);
+    slot.child.listTools = () => { lists[name]++; return list(); };
+  }
+  await new Promise((r) => setTimeout(r, 2500));
+  for (const [name, n] of Object.entries(lists)) assert.ok(n >= 2 && n <= 3, `${name}: ${n} re-lists in 2.5 s`);
+  assert.deepEqual(pb.publishedTools().map((x) => x.name), ['chatty__one', 'failing__one'], 'a failed re-list keeps the tools');
+});
+
+test('a change that a restarted server announces during the pause of the old re-list is not lost', async (t) => {
+  const { pb } = patchbay(t, { again: scripted() });
+  const slot = pb.slots.get('again');
+  assert.equal((await pb.startSlot(slot)).ok, true);
+  let lists = 0;
+  const counted = (child) => {
+    const list = child.listTools.bind(child);
+    child.listTools = async () => { const tools = await list(); lists++; return tools; };
+    return child;
+  };
+  const old = counted(slot.child);
+  old.emit('tools-changed');
+  await until(() => lists === 1);
+  assert.equal(slot.relisting, old, 'the pause');
+  await pb.toolDisable('again');
+  assert.equal((await pb.startSlot(slot)).ok, true);
+  lists = 0;
+  counted(slot.child).emit('tools-changed');
+  await until(() => lists === 1);
+  slot.child.emit('tools-changed');
+  await until(() => lists === 2);
+  assert.notEqual(slot.relisting, old);
 });
 
 test('a disable while re-listing drops the late answer', async (t) => {

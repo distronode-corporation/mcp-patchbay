@@ -217,7 +217,8 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
   `__` is always the separator, even when the tool name itself contains `__` or starts with `_`
   (for example `files___hidden` is segment `files` and tool `_hidden`).
 - If `"mcp__patchbay__".length + exposed.length > 128`, the tool is skipped and reported in
-  `skippedTools` with reason `name too long`. The segment is never shortened.
+  `skippedTools` with reason `name too long`. The segment is never shortened. `skippedTools` shows
+  at most 128 characters of a tool's name.
 - Empty tool names are skipped as `empty name`.
 - If two tools of one child sanitize to the same name, the first one listed wins and the others
   are skipped as `name collides with <original>`.
@@ -277,7 +278,7 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
 | `elicitation/create` | Registered only if the client declared `elicitation`. Forwarded to the client with **[resolved]** the message prefixed `[<server>] `, so the person can tell which server is asking and a child cannot pass its prompt off as the patchbay's own confirmation. The answer is returned as it is, with no timeout beyond cancellation. |
 | `sampling/createMessage` | Refused through the child client's `fallbackRequestHandler`: `McpError(-32601, "mcp-patchbay does not forward sampling/createMessage; sampling is not available to hosted servers")`. |
 | anything else | `-32601 Method not found`. |
-| `notifications/tools/list_changed` | Re-list, rebuild the map, publish, and send our own `list_changed`. Re-lists are serialised and coalesced. |
+| `notifications/tools/list_changed` | Re-list, rebuild the map, publish, and send our own `list_changed`. Re-lists are serialised and coalesced, with a pause of 1 s after each, so a server that announces a change on every listing is asked once a second. If a re-list fails, the server keeps the tools it had, and the log says why. |
 | `notifications/elicitation/complete` | Forwarded to the client if the client declared URL elicitation. |
 | `notifications/progress`, `notifications/cancelled` | Handled by the SDK as described in §5.2. |
 
@@ -342,10 +343,11 @@ becomes `?[redacted]`).
 - stdout is split on `\n`, and a trailing `\r` is dropped. A line is delivered only if
   `JSON.parse` succeeds **and** `JSONRPCMessageSchema.safeParse` succeeds; the **original** object
   is then passed on. Any other line goes to the "noise" ring buffer (20 lines, redacted, each cut
-  to 500 chars) and nothing else happens. A line that grows past 64 Mi
-  characters without ending is discarded. If its start or its end shows which request it was the
-  answer to, that request gets an error once the line ends; otherwise the buffer only notes the
-  discarded line.
+  to 500 chars) and nothing else happens. A line of more than 9 MiB is
+  discarded. If its start or its end shows which request it was the
+  answer to, that request gets the error `the server sent an answer longer than 9437184 bytes,
+  which was discarded` once the line ends; otherwise the buffer only notes the discarded line. The
+  limit stays below 10 MiB, where a client built on the SDK (1.32.2) drops its connection.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown.
@@ -390,8 +392,14 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
                 failed
 ```
 
-- stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`. A
-  configured `cwd` that does not exist fails the start with a clear message, before spawning.
+- stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`, all its pages
+  together. A configured `cwd` that does not exist fails the start with a clear message, before
+  spawning.
+- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 16 Mi characters
+  as JSON; each page is also one message, with the limit of §7.1. Above a limit the list is
+  refused, never used in part: the server fails to start, or on a re-list keeps the tools it had.
+  The errors are `the server's tool list did not end within 60 s`, `the server lists more than 5000
+  tools` and `the server's tool list is longer than 16777216 characters`.
 - `lastError` is a redacted one-line message, plus the last stderr line when there is one.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
@@ -557,6 +565,9 @@ mcp-patchbay --help | --version
 
 - Tools only.
 - No `logging` forwarding.
+- The patchbay sends the client all published tools in one answer. A client built on the SDK drops
+  its connection when that answer is longer than 10 MiB, which the limits of §7 (9 MiB for one
+  message, 16 Mi characters for one server's list) do not rule out.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.

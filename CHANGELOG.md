@@ -22,6 +22,19 @@ All notable changes to this project are documented here. The format follows
   directory that the current user owns and nobody else can write to, keeps it at mode 0700, and
   writes session state through a new temporary file each time. Otherwise it asks every time, and
   the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set.
+- A server whose tool list never ends no longer keeps `enable` waiting for up to 1,000 pages of 60
+  seconds each. The whole list gets 60 seconds, 5,000 tools and 16 Mi characters. Above that the
+  server fails to start with an error that says which, and one that is on already keeps the tools
+  it had.
+- A server that announces a changed tool list every time it is asked for it is asked once a
+  second. It used to be asked again at once, without end.
+- One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
+
+### Changed
+
+- A message from a hosted server may be at most 9 MiB long. The limit was 64 Mi characters. A tool
+  call whose answer is longer fails with an error that says so, and the server stays on.
+- The report of a skipped tool shows at most 128 characters of its name.
 
 ## 0.2.0 - 2026-12-26
 
