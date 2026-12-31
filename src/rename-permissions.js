@@ -125,7 +125,7 @@ export async function runRenamePermissions(argv) {
   }
   let text;
   let settings;
-  /** @type {{content: Buffer, mode: number} | undefined} */
+  /** @type {import('./fsutil.js').Snapshot | undefined} */
   let original;
   try {
     if (write) original = readForRewrite(file);
@@ -168,7 +168,7 @@ export async function runRenamePermissions(argv) {
   try {
     bak = backup(file, original.mode, original);
     const indent = /^\{\n(\s+)/.exec(text)?.[1] ?? '  ';
-    writeAtomic(file, JSON.stringify(settings, null, indent) + (text.endsWith('\n') ? '\n' : ''), original.mode);
+    writeAtomic(file, JSON.stringify(settings, null, indent) + (text.endsWith('\n') ? '\n' : ''), original.mode, original);
   } catch (e) {
     process.stderr.write(`rename-permissions: ${/** @type {Error} */ (e).message}\n`);
     return 1;

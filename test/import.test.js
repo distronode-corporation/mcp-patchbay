@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { CLI, IS_WINDOWS, tmpdir } from './helpers.js';
 import { loadConfig } from '../src/config.js';
+import { runImport as importInProcess } from '../src/import.js';
 
 const PROJECT = '/path/to/project';
 
@@ -126,6 +127,25 @@ test('import refuses an output directory another local user can modify', { skip:
   assert.match(r.stderr, /group- or world-writable/);
   assert.equal(fs.existsSync(out), false);
   assert.deepEqual(fs.readdirSync(outDir), []);
+});
+
+test('import leaves an output file alone that was saved after it was backed up', async (t) => {
+  const dir = tmpdir();
+  const from = path.join(dir, 'claude.json');
+  const out = path.join(dir, 'servers.json');
+  fs.writeFileSync(from, JSON.stringify(claudeJson));
+  fs.writeFileSync(out, 'old', { mode: 0o600 });
+  const err = [];
+  t.mock.method(process.stderr, 'write', (s) => { err.push(s); return true; });
+  const open = fs.openSync;
+  const mocked = t.mock.method(fs, 'openSync', (p, ...rest) => {
+    if (String(p).includes('.bak-')) fs.writeFileSync(out, 'editor');
+    return open(p, ...rest);
+  });
+  assert.equal(await importInProcess(['--from', from, '--out', out]), 1);
+  mocked.mock.restore();
+  assert.match(err.join(''), /^import: refusing to write .*servers\.json: it changed in the meantime\n$/);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'editor');
 });
 
 test('import reports a file it cannot write in one line', () => {

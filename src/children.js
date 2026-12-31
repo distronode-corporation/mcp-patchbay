@@ -36,7 +36,7 @@ const URL_RE = /https?:\/\/[^\s'"<>]+/;
 const MAX_LINE = 9 * 1024 * 1024;
 /** The most tools one server may list over all its pages, and the most text they may take as JSON. */
 export const MAX_TOOLS = 5000;
-export const MAX_TOOLS_TEXT = 16 * 1024 * 1024;
+export const MAX_TOOLS_TEXT = 8 * 1024 * 1024;
 const NOISE_LINE_MAX = 500;
 /** How much of each end of a discarded line is kept, to find the request it answers. */
 const EDGE = 200;
@@ -387,6 +387,7 @@ export class Child extends EventEmitter {
     /** @type {string | undefined} */
     this.instructions = undefined;
     this.pendingUrlLines = 0;
+    this.cursorWarned = false;
     /** @type {ChildProcessTransport | null} */
     this.transport = null;
     /** @type {Client | null} */
@@ -514,7 +515,8 @@ export class Child extends EventEmitter {
 
   /**
    * Lists all tools, following nextCursor. A server that never stops naming a next page, or lists
-   * far too much, is refused: its list is never used in part.
+   * far too much, is refused. One that names a page it was asked for already has listed what it
+   * has: the list ends there, with one warning.
    * @param {number} [timeoutMs] for the whole list, not for each page
    * @returns {Promise<Array<Record<string, any>>>}
    */
@@ -524,6 +526,8 @@ export class Child extends EventEmitter {
     const deadline = Date.now() + timeoutMs;
     const late = () => new Error(`the server's tool list did not end within ${timeoutMs / 1000} s`);
     let text = 0;
+    /** @type {Set<string>} */
+    const asked = new Set();
     /** @type {string | undefined} */
     let cursor;
     for (;;) {
@@ -536,7 +540,13 @@ export class Child extends EventEmitter {
       if (text > MAX_TOOLS_TEXT) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_TEXT} characters`);
       if (tools.length + r.tools.length > MAX_TOOLS) throw new Error(`the server lists more than ${MAX_TOOLS} tools`);
       tools.push(...r.tools);
-      if (!r.nextCursor || r.nextCursor === cursor) return tools;
+      if (!r.nextCursor) return tools;
+      if (asked.has(r.nextCursor)) {
+        if (!this.cursorWarned) this.o.log.warn(`${this.entry.name}: its tool list names a page it already gave as the next one; the list ends there, with ${tools.length} tools`);
+        this.cursorWarned = true;
+        return tools;
+      }
+      asked.add(r.nextCursor);
       if (Date.now() >= deadline) throw late();
       cursor = r.nextCursor;
     }

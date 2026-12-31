@@ -222,7 +222,28 @@ test('listTools follows nextCursor across pages and stops on a cursor that repea
   assert.deepEqual((await looping.listTools(10000)).map((x) => x.name), ['a', 'b']);
 });
 
-test('listTools refuses a list that does not end, or is far too long, and never returns part of it', async () => {
+test('listTools ends a list that comes back to a page it had, and warns once', async () => {
+  const cases = {
+    'the last page again': [{ 'a': 'p1', 'b': 'p1' }, ['a', 'b']],
+    'a cycle of two': [{ 'a': 'p1', 'b': 'p2', 'c': 'p1' }, ['a', 'b', 'c']],
+  };
+  for (const [what, [pages, want]] of Object.entries(cases)) {
+    const { child, lines } = childOf(scriptedEntry({}));
+    let asked = 0;
+    const names = Object.keys(pages);
+    child.client = /** @type {any} */ ({ request: async () => {
+      const name = names[asked++ % names.length];
+      return { tools: [{ name }], nextCursor: pages[name] };
+    } });
+    for (let i = 0; i < 2; i++) assert.deepEqual((await child.listTools(10000)).map((x) => x.name), want, what);
+    assert.equal(asked, 2 * names.length, `${what}: each page once per list`);
+    const warnings = lines.filter((l) => l.includes(' warn: '));
+    assert.equal(warnings.length, 1, what);
+    assert.match(warnings[0], new RegExp(`warn: scripted: its tool list names a page it already gave .* with ${want.length} tools`));
+  }
+});
+
+test('listTools refuses a list that does not end, or is far too long', async () => {
   /** A child whose tools/list answers come from `page`, by page number. @param {(n: number) => any} page */
   const answering = (page) => {
     const { child } = childOf(scriptedEntry({}));
@@ -241,7 +262,7 @@ test('listTools refuses a list that does not end, or is far too long, and never 
   assert.equal((await answering((n) => ({ tools: tools(MAX_TOOLS / 5), ...(n < 4 ? { nextCursor: `page-${n}` } : {}) })).list(20000)).length, MAX_TOOLS);
 
   const big = answering((n) => ({ tools: [{ name: 'a', description: 'x'.repeat(MAX_TOOLS_TEXT / 2) }], nextCursor: `page-${n}` }));
-  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 16777216 characters" });
+  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 8388608 characters" });
   assert.equal(big.asked(), 2);
 });
 

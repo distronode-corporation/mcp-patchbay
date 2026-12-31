@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { CLI, FAKE, fake, tmpdir, writeConfig } from './helpers.js';
+import { Child } from '../src/children.js';
 import { runDoctor } from '../src/doctor.js';
 
 const config = {
@@ -120,4 +121,19 @@ test('doctor rethrows a config load failure that is not about the config itself'
   const fstat = mock.method(fs, 'fstatSync', () => { throw eio; });
   t.after(() => fstat.mock.restore());
   await assert.rejects(doctor(['--config', p, '--no-start']), (e) => e === eio);
+});
+
+test('doctor gives the tool list of a remote server the time a session gives it, not the sign-in time', async (t) => {
+  const dir = tmpdir();
+  const p = writeConfig(dir, {
+    version: 1,
+    servers: { 'example-remote': { policy: 'allow', url: 'https://mcp.example.com/mcp', env: { FAKE_TOOLS: 'echo' } } },
+    oauth: { configDir: path.join(dir, 'oauth'), authTimeoutSeconds: 300 },
+  });
+  const start = t.mock.method(Child.prototype, 'start');
+  const list = t.mock.method(Child.prototype, 'listTools');
+  const r = await doctor(['--config', p], { XDG_RUNTIME_DIR: dir, MCP_PATCHBAY_MCP_REMOTE_BIN: FAKE });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.deepEqual(start.mock.calls[0].arguments, [360000]);
+  assert.deepEqual(list.mock.calls[0].arguments, [], 'its own default, 60 s');
 });

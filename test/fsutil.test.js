@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { IS_WINDOWS, ROOT, tmpdir } from './helpers.js';
-import { RewriteError, backup, ensureDirectory, readForRewrite, stamp, writeAtomic } from '../src/fsutil.js';
+import { RewriteError, backup, ensureDirectory, readForRewrite, snapshot, stamp, writeAtomic } from '../src/fsutil.js';
 
 test('writeAtomic writes through a symlink and leaves the link in place', { skip: IS_WINDOWS && 'creating a symlink needs extra privileges on Windows' }, () => {
   const dir = tmpdir();
@@ -198,6 +198,31 @@ test('a file that is swapped during the work is not read or replaced', (t) => {
   assert.throws(() => writeAtomic(file, 'mine', 0o600), refused(/it changed in the meantime$/));
   swap.mock.restore();
   assert.equal(fs.readFileSync(file, 'utf8'), 'other');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+});
+
+test('a file that was saved after it was read is left alone, whichever way it was saved', () => {
+  const { dir, file } = settingsFile();
+  const saves = {
+    'in place': () => fs.writeFileSync(file, 'editor'),
+    'by a rename': () => { fs.writeFileSync(`${file}.new`, 'editor', { mode: 0o600 }); fs.renameSync(`${file}.new`, file); },
+    'by a rename, with the same content': () => { fs.writeFileSync(`${file}.new`, '{}\n', { mode: 0o600 }); fs.renameSync(`${file}.new`, file); },
+    'as a removal': () => fs.rmSync(file),
+  };
+  for (const [how, save] of Object.entries(saves)) {
+    fs.writeFileSync(file, '{}\n', { mode: 0o600 });
+    const before = readForRewrite(file);
+    save();
+    const saved = fs.existsSync(file) && fs.readFileSync(file, 'utf8');
+    assert.throws(() => writeAtomic(file, 'mine', 0o600, before), refused(/it changed in the meantime$/), how);
+    assert.equal(fs.existsSync(file) && fs.readFileSync(file, 'utf8'), saved, how);
+  }
+  // There was no file when it was looked for, and now there is one.
+  const none = snapshot(file);
+  assert.equal(none, null);
+  fs.writeFileSync(file, 'editor', { mode: 0o600 });
+  assert.throws(() => writeAtomic(file, 'mine', 0o600, none), refused(/it changed in the meantime$/));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'editor');
   assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
 });
 
