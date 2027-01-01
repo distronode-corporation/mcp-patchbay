@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote, MAX_TOOLS, MAX_TOOLS_TEXT } from '../src/children.js';
+import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote, MAX_TOOLS, MAX_TOOLS_BYTES, MAX_TOOLS_DEPTH } from '../src/children.js';
 import { validateConfig } from '../src/config.js';
 import { createLogger } from '../src/log.js';
 import { POSIX_ONLY, ROOT, tmpdir } from './helpers.js';
@@ -288,9 +288,21 @@ test('listTools refuses a list that does not end, or is far too long', async () 
   assert.equal(many.asked(), 6);
   assert.equal((await answering((n) => ({ tools: tools(MAX_TOOLS / 5), ...(n < 4 ? { nextCursor: `page-${n}` } : {}) })).list(20000)).length, MAX_TOOLS);
 
-  const big = answering((n) => ({ tools: [{ name: 'a', description: 'x'.repeat(MAX_TOOLS_TEXT / 2) }], nextCursor: `page-${n}` }));
-  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 8388608 characters" });
+  const big = answering((n) => ({ tools: [{ name: 'a', description: 'x'.repeat(MAX_TOOLS_BYTES / 2) }], nextCursor: `page-${n}` }));
+  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 8388608 bytes" });
   assert.equal(big.asked(), 2);
+
+  // The client counts bytes: half as many characters of three bytes each are too much for it.
+  const wide = answering((n) => ({ tools: [{ name: 'a', description: '\u65e5'.repeat(MAX_TOOLS_BYTES / 4) }], nextCursor: `page-${n}` }));
+  await assert.rejects(wide.list(20000), { message: "the server's tool list is longer than 8388608 bytes" });
+  assert.equal(wide.asked(), 2);
+
+  // The page, its tools and the tool are three levels.
+  const nested = (levels) => answering(() => ({ tools: [{ name: 'a', x: JSON.parse('['.repeat(levels) + ']'.repeat(levels)) }] }));
+  assert.equal((await nested(MAX_TOOLS_DEPTH - 3).list(20000)).length, 1);
+  for (const levels of [MAX_TOOLS_DEPTH - 2, 7000]) {
+    await assert.rejects(nested(levels).list(20000), { message: "the server's tool list is nested more than 128 levels deep" });
+  }
 });
 
 test('listTools: a page that never comes is a list that did not end, and another error stays as it is', async (t) => {

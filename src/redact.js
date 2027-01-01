@@ -25,8 +25,8 @@ const RULES = [
   // query is optional so a url without one is consumed whole, not rescanned from each scheme.
   [/\b((?:https?|wss?|ftp|file):\/\/[^\s?#'"<>]*)(\?[^\s#'"<>]*)?/gi, (m, url, query) => (query ? `${url}?${R}` : m)],
   // Authorization schemes. "Basic" and "Token" also start ordinary sentences ("Token expired"), so a
-  // short word of letters alone after them is left alone. Lines with the word authorization do not
-  // get here with a value: redact cuts them. The space is kept, because it can be a line end.
+  // short word of letters alone after them is left alone. In a line with the word authorization redact
+  // hides what follows in any case. The space is kept, because it can be a line end.
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
   [/\b((?:Basic|Token)\s+)(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
   // "key": "value" in JSON-ish text

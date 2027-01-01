@@ -179,6 +179,27 @@ test('on Windows the pidfile directory is made private, and what was in it is di
   assert.deepEqual(fs.readdirSync(dir), [`${GONE}-4.json`]);
 });
 
+test('on Windows a directory that could not be emptied is not trusted at the next start either', { skip: WINDOWS_ONLY }, () => {
+  const dir = path.join(tmpdir(), 'wide');
+  const blocker = path.join(dir, 'a-folder');
+  const record = path.join(dir, `${GONE}-4.json`);
+  fs.mkdirSync(blocker, { recursive: true });
+  letEveryone(dir, '(OI)(CI)F');
+  fs.writeFileSync(path.join(blocker, 'file'), '');
+  fs.writeFileSync(record, '{}');
+  fs.chmodSync(record, 0o444); // read-only, which a plain delete refuses
+  for (const start of ['first', 'second']) {
+    const { pf, warnings } = pidFiles(dir);
+    assert.equal(pf.enabled, false, `${start} start`);
+    assert.match(warnings.join(''), /pidfiles disabled: cannot use /);
+  }
+  fs.rmSync(blocker, { recursive: true });
+  const { pf, warnings } = pidFiles(dir);
+  assert.equal(pf.enabled, true, warnings.join(''));
+  assert.deepEqual(fs.readdirSync(dir), [], 'the read-only record is gone too');
+  assert.equal(accessList(dir).length, 1);
+});
+
 test('on Windows a pidfile directory whose parent lets others replace it is refused', { skip: WINDOWS_ONLY }, () => {
   const parent = path.join(tmpdir(), 'shared');
   fs.mkdirSync(parent);

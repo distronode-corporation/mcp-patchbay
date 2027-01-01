@@ -403,12 +403,13 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
 - stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`, all its pages
   together. A configured `cwd` that does not exist fails the start with a clear message, before
   spawning.
-- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 8 Mi characters
-  as JSON; each page is also one message, with the limit of §7.1. Above a limit the list is
-  refused as a whole: the server fails to start, or on a re-list keeps the tools it had.
+- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 8 MiB
+  as JSON, and a page may be nested 128 levels deep; each page is also one message, with the limit
+  of §7.1. Above a limit the list is refused as a whole: the server fails to start, or on a re-list
+  keeps the tools it had.
   The errors are `the server's tool list did not end within 60 s`, `the server lists more than 5000
-  tools` and `the server's tool list is longer than 8388608 characters`. If a page names as the next
-  one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
+  tools`, `the server's tool list is longer than 8388608 bytes` and `the server's tool list is
+  nested more than 128 levels deep`. If a page names as the next one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
   there: the tools up to then are used, and the log warns once per started server, with its name.
 - `lastError` is a redacted one-line message, plus a stderr line when there is one: the last
   of the kept lines that reads like `TypeError: ...`, else the last one.
@@ -472,9 +473,11 @@ browser itself (not after three unanswered sign-ins, or right after another one)
   warning (protection against symlinks in a shared tmp). On Windows its access list is replaced by
   one inheritable full-control entry for the current user, and no parent may be a link or let
   another user delete its subdirectories (the user, SYSTEM, Administrators and TrustedInstaller
-  may). What is in a directory that was not private before is discarded. If the directory cannot be
-  made private, pidfiles are disabled with a warning. This check waits for PowerShell, so it runs
-  only at startup: when the directory is prepared, and again before a leftover is killed.
+  may). What is in a directory that was not private before is discarded. Until that is done the
+  list also names Administrators, which does not count as private, so a directory that could not be
+  emptied is not trusted at the next start either. If the directory cannot be made private, pidfiles are disabled with a warning. This check waits for PowerShell, so it runs
+  only at startup: when the directory is prepared, and again before a recorded process that is
+  still alive is looked at.
   The file is `<ownerPid>-<childPid>.json` and
   contains `{v:2, owner, pid, cmd: sha256(command line as the OS reports it), start?, created}`.
   `start` is the process start time (Linux: field 22 of `/proc/<pid>/stat`; Windows: the creation
@@ -582,8 +585,7 @@ mcp-patchbay --help | --version
 - No `logging` forwarding.
 - The patchbay sends the client all published tools in one answer. A client built on the SDK drops
   its connection when that answer is longer than 10 MiB, which the limits of §7 (9 MiB for one
-  message, 8 Mi characters for one server's list) do not rule out: several servers together can
-  pass it, and so can one whose list has many characters of more than one byte.
+  message, 8 MiB for one server's list) do not rule out: several servers together can pass it.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.

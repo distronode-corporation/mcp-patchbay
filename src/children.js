@@ -34,9 +34,14 @@ const URL_RE = /https?:\/\/[^\s'"<>]+/;
  * connection to the patchbay, and with it every server, at 10 MiB; this stays below that.
  */
 const MAX_LINE = 9 * 1024 * 1024;
-/** The most tools one server may list over all its pages, and the most text they may take as JSON. */
+/**
+ * The most tools one server may list over all its pages, and the most bytes they may take as JSON:
+ * they go to the client in one message, so this too stays below its 10 MiB.
+ */
 export const MAX_TOOLS = 5000;
-export const MAX_TOOLS_TEXT = 8 * 1024 * 1024;
+export const MAX_TOOLS_BYTES = 8 * 1024 * 1024;
+/** How deep a page of the list may be nested. JSON.stringify fails on far deeper values. */
+export const MAX_TOOLS_DEPTH = 128;
 const NOISE_LINE_MAX = 500;
 /** How much of each end of a discarded line is kept, to find the request it answers. */
 const EDGE = 200;
@@ -51,6 +56,12 @@ const ID_LAST = new RegExp(`,\\s*"id"\\s*:\\s*"?(\\d+)"?\\s*(?:,\\s*${VERSION_KE
 const KILL_GRACE_MS = 2000;
 /** Largest delay setTimeout accepts; used as "no cap". */
 export const NO_CAP_MS = 2147483647;
+
+/** Whether arrays and objects in `value` are nested more than `levels` deep. */
+function deeperThan(value, levels) {
+  if (value === null || typeof value !== 'object') return false;
+  return levels === 0 || Object.values(value).some((v) => deeperThan(v, levels - 1));
+}
 
 /**
  * Loose tools/list result: we validate each tool separately (naming.mapTools) and keep the
@@ -532,7 +543,7 @@ export class Child extends EventEmitter {
     const tools = [];
     const deadline = Date.now() + timeoutMs;
     const late = () => new Error(`the server's tool list did not end within ${timeoutMs / 1000} s`);
-    let text = 0;
+    let bytes = 0;
     /** @type {Set<string>} */
     const asked = new Set();
     /** @type {string | undefined} */
@@ -543,8 +554,9 @@ export class Child extends EventEmitter {
         LooseListToolsResultSchema,
         { timeout: Math.max(1, deadline - Date.now()) },
       ).catch((e) => { throw e.code === ErrorCode.RequestTimeout ? late() : e; });
-      text += JSON.stringify(r).length;
-      if (text > MAX_TOOLS_TEXT) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_TEXT} characters`);
+      if (deeperThan(r, MAX_TOOLS_DEPTH)) throw new Error(`the server's tool list is nested more than ${MAX_TOOLS_DEPTH} levels deep`);
+      bytes += Buffer.byteLength(JSON.stringify(r));
+      if (bytes > MAX_TOOLS_BYTES) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_BYTES} bytes`);
       if (tools.length + r.tools.length > MAX_TOOLS) throw new Error(`the server lists more than ${MAX_TOOLS} tools`);
       tools.push(...r.tools);
       if (!r.nextCursor) return tools;

@@ -52,12 +52,21 @@ try {
   }
   if (-not (Test-Private $acl)) {
     if ($env:MCP_PATCHBAY_PID_DIRECTORY_HARDEN -ne '1') { throw 'no longer private' }
-    $private = [Security.AccessControl.DirectorySecurity]::new()
-    $private.SetOwner($me)
-    $private.SetAccessRuleProtection($true, $false)
-    $private.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, $full, $inherit, [Security.AccessControl.PropagationFlags]::None, $allow))
-    $dir.SetAccessControl($private)
-    foreach ($entry in $dir.GetFileSystemInfos()) { $entry.Delete() }
+    # The first list also names Administrators, so it does not count as private yet: when something in
+    # the directory cannot be deleted, the next start finds that and does not trust what is left.
+    foreach ($sids in @(($me.Value, 'S-1-5-32-544'), (, $me.Value))) {
+      $private = [Security.AccessControl.DirectorySecurity]::new()
+      $private.SetOwner($me)
+      $private.SetAccessRuleProtection($true, $false)
+      foreach ($sid in $sids) {
+        $private.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), $full, $inherit, [Security.AccessControl.PropagationFlags]::None, $allow))
+      }
+      $dir.SetAccessControl($private)
+      foreach ($entry in $dir.GetFileSystemInfos()) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReadOnly) { $entry.Attributes = [IO.FileAttributes]::Normal }
+        $entry.Delete()
+      }
+    }
     $dir.Refresh()
     if (-not (Test-Private $dir.GetAccessControl())) { throw 'it cannot be made private' }
   }
@@ -492,8 +501,10 @@ export class PidFiles {
       // The file's name says which process it is about; a record that says otherwise is not ours.
       if (rec.owner !== owner || rec.pid !== pid) continue;
       if (owner === process.pid || pidAlive(owner)) continue;
+      // The directory first: the check takes a moment on Windows, and the kill must follow the look
+      // at the process at once, or its pid can be another one's by then.
+      if (pidAlive(pid) && !this.#stillPrivate()) return killed;
       if (isLeftover(pid, rec)) {
-        if (!this.#stillPrivate()) return killed;
         killTree(pid, 'SIGTERM', { bare: false });
         killed++;
         this.log.info(`reaped leftover child pid ${pid} of dead patchbay pid ${owner}`);

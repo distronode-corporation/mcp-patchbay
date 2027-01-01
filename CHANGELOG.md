@@ -11,8 +11,9 @@ All notable changes to this project are documented here. The format follows
 - On Windows, the clean-up of servers left over from an earlier run uses only records in a folder
   that is private to the current user. The patchbay makes its own folder private at startup, and
   discards what was in it if it was not. If that is not possible it keeps no records, stops
-  nothing, and says so in its log. A record now also holds the process's creation time, so a
-  reused process id is not mistaken for a leftover.
+  nothing, and says so in its log; a folder that could not be emptied is not used at the next
+  start either. A record now also holds the process's creation time, so a reused process id is not
+  mistaken for a leftover.
 - `import` and `rename-permissions --write` check, on macOS and Linux, that nobody else can change
   the file or replace it through one of the folders above it. If somebody can, the command stops,
   changes nothing and says how to fix it. `~/.claude` can be such a folder on systems
@@ -22,11 +23,12 @@ All notable changes to this project are documented here. The format follows
 - The `examples/write-gate` hook, on POSIX, uses its state directory only when it is a real
   directory that the current user owns and nobody else can write to, keeps it at mode 0700, and
   writes session state through a new temporary file each time. Otherwise it asks every time, and
-  the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set.
+  the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set,
+  and on Windows `%LOCALAPPDATA%\write-gate\`.
 - A server whose tool list never ends no longer keeps `enable` waiting for up to 1,000 pages of 60
-  seconds each. The whole list gets 60 seconds, 5,000 tools and 8 Mi characters. Above that the
-  server fails to start with an error that says which, and one that is on already keeps the tools
-  it had.
+  seconds each. The whole list gets 60 seconds, 5,000 tools, 8 MiB and 128 levels of nesting. Above
+  that the server fails to start with an error that says which, and one that is on already keeps the
+  tools it had.
 - A server whose tool list goes round in a circle of pages is asked for each page once, and the log
   warns about it. The tools up to there are used, as they were for a server that repeats its last
   page.

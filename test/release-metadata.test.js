@@ -70,8 +70,7 @@ test("the README's pinned commands use this version", () => {
   for (const v of pins) assert.equal(v, pkg.version);
 });
 
-const CONTEXT7 = path.join(ROOT, 'context7.json');
-test("context7.json's pinned commands use this version", { skip: !fs.existsSync(CONTEXT7) && 'there is no context7.json here' }, () => {
+test("context7.json's pinned commands use this version", () => {
   const pins = [...read('context7.json').matchAll(/mcp-patchbay@(\d+\.\d+\.\d+[^\s`"]*)/g)].map((m) => m[1]);
   assert.ok(pins.length >= 1);
   for (const v of pins) assert.equal(v, pkg.version);
