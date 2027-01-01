@@ -96,6 +96,26 @@ test('whenClientReady waits for the client, and gives up after 30 s without one'
   assert.equal(await never, false);
 });
 
+test('a server that has exited when its tools arrive is failed, not on', async (t) => {
+  const { pb } = patchbay(t, { brief: scripted({ SCRIPTED_STDERR: 'bye' }) });
+  const slot = pb.slots.get('brief');
+  const start = pb.startSlot(slot);
+  const { child } = slot;
+  const list = child.listTools.bind(child);
+  // The exit can be seen before the last answer is read.
+  child.listTools = async () => {
+    const tools = await list();
+    process.kill(child.pid, 'SIGKILL');
+    await until(() => child.transport.exited);
+    return tools;
+  };
+  const r = await start;
+  assert.equal(r.ok, false);
+  assert.match(r.error, /^exited (?:on signal|with code) .*; last stderr: bye$/);
+  assert.equal(slot.state, 'failed');
+  assert.deepEqual(pb.publishedTools(), []);
+});
+
 test('a client that initializes again does not start the autostart servers a second time', async (t) => {
   const { pb, client, call } = await connected(t, { auto: scripted(), other: scripted() }, { config: { autostart: { default: ['auto', 'other'] } } });
   const { child } = pb.slots.get('auto');
@@ -438,6 +458,47 @@ test('an autostarted server that fails before the client is ready asks nothing',
   assert.equal(pb.slots.get('remote').state, 'failed');
   await new Promise((res) => setTimeout(res, 100));
   assert.equal(asked, 0);
+});
+
+test('an answer or an error that is too long to pass on fails only its own call', async (t) => {
+  const { McpError } = await import('@modelcontextprotocol/sdk/types.js');
+  const { pb, client, call } = await connected(t, { big: scripted({ REGION: 'Canada' }) });
+  await call('enable', { name: 'big' });
+  const slot = pb.slots.get('big');
+  const own = slot.child.call;
+  const MiB = 1024 * 1024;
+  const fails = (e) => async () => { throw e; };
+  const long = /big sent an error that is too long to pass on$/;
+  // Below the limit as the server sent it, above it once the value of REGION is hidden.
+  slot.child.call = fails(new McpError(-32001, 'Canada '.repeat(960000), { page: 3 }));
+  await assert.rejects(call('big__one', {}), (e) => e.code === -32001 && long.test(e.message) && e.data.page === 3);
+  // Bytes count, not characters.
+  slot.child.call = fails(new McpError(-32001, '\u65e5'.repeat(4 * MiB)));
+  await assert.rejects(call('big__one', {}), long);
+  slot.child.call = fails(new McpError(-32001, 'short', { text: 'x'.repeat(10 * MiB) }));
+  await assert.rejects(call('big__one', {}), (e) => long.test(e.message) && e.data === undefined);
+  slot.child.call = fails(new McpError(-32001, 'no Canada', { page: 4 }));
+  await assert.rejects(call('big__one', {}), (e) => e.message.endsWith('no [redacted]') && e.data.page === 4);
+
+  // 1e20 is written with 21 digits, and JSON.stringify fails on very deep values.
+  const deep = JSON.parse('['.repeat(100000) + ']'.repeat(100000));
+  for (const x of [Array(500000).fill(1e20), deep]) {
+    slot.child.call = async () => ({ content: [], structuredContent: { x } });
+    await assert.rejects(call('big__one', {}), (e) => e.code === -32603 && e.message.endsWith('big sent an answer that is too long or too deeply nested to pass on'));
+  }
+  slot.child.call = own;
+  assert.equal(slot.inFlight, 0);
+  assert.equal((await client.callTool({ name: 'big__one', arguments: {} })).content[0].text, 'called one');
+});
+
+test('the error of a start is cut, so that it fits in every later answer', async (t) => {
+  const { pb, call } = await connected(t, { big: scripted({ REGION: 'Canada', SCRIPTED_STDERR: 'bye' }) });
+  const start = pb.startSlot(pb.slots.get('big'));
+  pb.slots.get('big').child.listTools = async () => { throw new Error('Canada '.repeat(960000)); };
+  const { error } = await start;
+  assert.match(error, /^\[redacted\] .*; last stderr: bye$/);
+  assert.ok(error.length < 2100, `${error.length} characters`);
+  assert.equal(parse(await call('info', { name: 'big' })).lastError, error);
 });
 
 test('a call whose write fails because the child stopped reading is an internal error naming why', { skip: POSIX_ONLY }, async (t) => {

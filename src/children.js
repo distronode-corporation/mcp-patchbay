@@ -33,7 +33,7 @@ const URL_RE = /https?:\/\/[^\s'"<>]+/;
  * The longest message a child may send, in bytes. A client built on the MCP SDK drops its
  * connection to the patchbay, and with it every server, at 10 MiB; this stays below that.
  */
-const MAX_LINE = 9 * 1024 * 1024;
+export const MAX_LINE = 9 * 1024 * 1024;
 /**
  * The most tools one server may list over all its pages, and the most bytes they may take as JSON:
  * they go to the client in one message, so this too stays below its 10 MiB.
@@ -275,8 +275,8 @@ export class ChildProcessTransport {
       }
     }
     // A character is at least one byte, so this is never too early; the exact size is only
-    // counted for a whole line.
-    if (this.outBuf.length > this.maxLine) {
+    // counted for a whole line. A carriage return at the end may belong to the line ending.
+    if (this.outBuf.length - (chunk.endsWith('\r') ? 1 : 0) > this.maxLine) {
       this.noise.push(`[discarded a line of more than ${this.maxLine} bytes]`);
       this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
       this.outBuf = '';
@@ -559,6 +559,7 @@ export class Child extends EventEmitter {
       if (bytes > MAX_TOOLS_BYTES) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_BYTES} bytes`);
       if (tools.length + r.tools.length > MAX_TOOLS) throw new Error(`the server lists more than ${MAX_TOOLS} tools`);
       tools.push(...r.tools);
+      if (Date.now() >= deadline) throw late();
       if (!r.nextCursor) return tools;
       if (asked.has(r.nextCursor)) {
         if (!this.cursorWarned) this.o.log.warn(`${this.entry.name}: its tool list names a page it already gave as the next one; the list ends there, with ${tools.length} tools`);
@@ -566,7 +567,6 @@ export class Child extends EventEmitter {
         return tools;
       }
       asked.add(r.nextCursor);
-      if (Date.now() >= deadline) throw late();
       cursor = r.nextCursor;
     }
   }

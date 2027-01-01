@@ -95,6 +95,29 @@ test('stdout: blank lines are skipped, and a line over the limit is discarded, w
   assert.deepEqual(noise, ['[discarded a line of 300 bytes]', '[discarded a line of more than 100 bytes]'], 'the blank lines left nothing');
 });
 
+test('stdout: an answer of exactly the limit is read, also when its line ending comes in two pieces', async () => {
+  const answer = { jsonrpc: '2.0', id: 1, result: { text: 'ok' } };
+  const line = JSON.stringify(answer);
+  const t = nodeTransport('process.stdin.resume()', { maxLine: line.length });
+  const seen = [];
+  t.onmessage = (m) => seen.push(m.error ? 'refused' : m);
+  await t.start();
+  try {
+    const stdout = /** @type {any} */ (t.proc).stdout;
+    for (const pieces of [[`${line}\r`, '\n'], [line, '\r', '\n'], [`${line}\r\n`], [`${line}\n`]]) {
+      for (const piece of pieces) stdout.emit('data', piece);
+      assert.deepEqual(seen.splice(0), [answer], JSON.stringify(pieces));
+    }
+    // One character more is too long, whether it is a letter or a carriage return that ends nothing.
+    for (const pieces of [[`${line} \r`, '\n'], [`${line}\r`, ' \n']]) {
+      for (const piece of pieces) stdout.emit('data', piece);
+      assert.deepEqual(seen.splice(0), ['refused'], JSON.stringify(pieces));
+    }
+  } finally {
+    await t.close();
+  }
+});
+
 test('stdout: the limit counts bytes, and an answer just over it is refused when it arrives in one piece too', async () => {
   // 60 characters of two bytes each: under the limit in characters, over it in bytes.
   const code = `process.stdout.write(${JSON.stringify([
@@ -267,6 +290,21 @@ test('listTools ends a list that comes back to a page it had, and warns once', a
     const warnings = lines.filter((l) => l.includes(' warn: '));
     assert.equal(warnings.length, 1, what);
     assert.match(warnings[0], new RegExp(`warn: scripted: its tool list names a page it already gave .* with ${want.length} tools`));
+  }
+});
+
+test('listTools: the time limit also holds on the last page, and on one that names an earlier page', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  for (const last of [{}, { nextCursor: 'again' }]) {
+    for (const [took, ok] of [[29, true], [30, false]]) {
+      const { child } = childOf(scriptedEntry({}));
+      let asked = 0;
+      child.client = /** @type {any} */ ({ request: async () => { now += took; return { tools: [], ...(asked++ ? last : { nextCursor: 'again' }) }; } });
+      if (ok) assert.deepEqual(await child.listTools(60), []);
+      else await assert.rejects(child.listTools(60), { message: "the server's tool list did not end within 0.06 s" });
+      assert.equal(asked, 2);
+    }
   }
 });
 

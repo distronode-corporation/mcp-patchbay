@@ -259,7 +259,11 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
   incoming request's `AbortSignal`.
 - In-flight count per server: incremented before the forward, decremented in `finally`.
 - **Errors**: a child JSON-RPC error is re-thrown with the same `code` and `data`, and with a
-  redacted message. If the child exits mid-call, the error is `"<server> exited during the call"`.
+  redacted message. An answer or error that is longer than 9 MiB as the client would get it (after
+  redaction, in bytes), or nested too deeply to be written, fails that call alone: with
+  `<server> sent an answer that is too long or too deeply nested to pass on` (-32603), or with the
+  error's own `code`, `<server> sent an error that is too long to pass on`, and its `data` if that
+  fits. If the child exits mid-call, the error is `"<server> exited during the call"`.
 
 ### 5.2 Cancellation and progress
 
@@ -412,7 +416,10 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
   nested more than 128 levels deep`. If a page names as the next one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
   there: the tools up to then are used, and the log warns once per started server, with its name.
 - `lastError` is a redacted one-line message, plus a stderr line when there is one: the last
-  of the kept lines that reads like `TypeError: ...`, else the last one.
+  of the kept lines that reads like `TypeError: ...`, else the last one. A start quotes at most 2,000
+  characters of the server's own error.
+- A server that is seen to exit before its tools are published is `failed`, also if its tool list
+  arrived.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
   and removes its pidfile. 500 ms later the helper process of §9 sends SIGKILL to that group, also if the patchbay has exited by then, unless a process with the

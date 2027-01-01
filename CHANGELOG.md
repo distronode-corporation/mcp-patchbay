@@ -53,6 +53,9 @@ All notable changes to this project are documented here. The format follows
   `Token [redacted]` and `Basic [redacted] failed`. A line with the word `authorization` now ends
   at its first `Bearer`, `Basic` or `Token`, with `[redacted]`.
 - One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
+  The same goes for an answer or error that only gets that long when it is passed on. An answer that
+  is nested too deeply to be passed on fails its call, which used to wait without end.
+- A server that exits while it starts is shown as failed, also if its tool list still arrived.
 
 ### Changed
 

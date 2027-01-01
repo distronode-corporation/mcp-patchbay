@@ -15,7 +15,7 @@ import {
   McpError,
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { Child, NO_CAP_MS } from './children.js';
+import { Child, MAX_LINE, NO_CAP_MS } from './children.js';
 import { autostartFor } from './config.js';
 import { buildInstructions, truncate } from './instructions.js';
 import { mapTools, splitExposed } from './naming.js';
@@ -29,6 +29,8 @@ const STDIO_START_TIMEOUT_MS = 120000;
 const REMOTE_START_GRACE_MS = 60000;
 const CLIENT_READY_WAIT_MS = 30000;
 const ENABLE_INSTRUCTIONS_MAX = 2000;
+/** The most characters of a server's own error that a failed start quotes. */
+const START_ERROR_MAX = 2000;
 const SAMPLE_TOOLS = 10;
 const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true };
 /** The pause after a re-list. A server can announce a change every time it is asked for its tools. */
@@ -52,6 +54,20 @@ const RELIST_PAUSE_MS = 1000;
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 /** @param {string} message @param {Record<string, unknown>} [extra] */
 const fail = (message, extra = {}) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: message, ...extra }, null, 2) }] });
+
+/**
+ * Whether `value` cannot go to the client: it is too long as JSON, or nested too deeply to be
+ * written. What a server sent within its limit can be longer now: a hidden value can be shorter
+ * than `[redacted]`, and a number like 1e20 is written with all its digits.
+ * @param {unknown} value
+ */
+function unsendable(value) {
+  try {
+    return Buffer.byteLength(JSON.stringify(value)) > MAX_LINE;
+  } catch {
+    return true;
+  }
+}
 
 export class Patchbay {
   /**
@@ -596,7 +612,9 @@ export class Patchbay {
         await child.start(timeout);
         if (slot.child !== child) throw new Error('stopped');
         const tools = await child.listTools();
-        if (slot.child !== child) throw new Error('stopped');
+        // The exit can be seen before the last answer is read: such a server is not on.
+        if (slot.exitError) await child.settled(1000);
+        if (slot.child !== child || slot.exitError) throw new Error('stopped');
         slot.state = 'on';
         this.#publish(slot, tools);
         this.log.info(`${slot.name}: on, ${slot.published.length} tools${slot.skipped.length ? `, ${slot.skipped.length} skipped` : ''}`);
@@ -645,9 +663,10 @@ export class Patchbay {
     else if (err instanceof McpError && err.code === ErrorCode.RequestTimeout) msg = `did not finish starting within ${Math.round(timeout / 1000)} s`;
     // No "exited during startup" here: an unexpected exit sets slot.exitError, used instead.
     else msg = err.message.replace(/^MCP error -?\d+: /, '');
+    // Cut, because it goes into later answers too; the stderr line is cut already.
+    msg = redact(msg, child.secrets).slice(0, START_ERROR_MAX);
     const last = child.stderrReason();
-    if (last) msg += `; last stderr: ${last}`;
-    return redact(msg, child.secrets);
+    return redact(last ? `${msg}; last stderr: ${last}` : msg, child.secrets);
   }
 
   /**
@@ -835,12 +854,15 @@ export class Patchbay {
       // so a ConnectionClosed error always comes with exited set.
       const transport = /** @type {import('./children.js').ChildProcessTransport} */ (child.transport);
       if (transport.exited) throw new McpError(ErrorCode.ConnectionClosed, `${slot.name} exited during the call`);
-      if (e instanceof McpError) throw new McpError(e.code, redact(e.message.replace(/^MCP error -?\d+: /, ''), child.secrets), e.data);
       // child.call rejects only with Errors (the SDK's, or the transport's write errors).
-      throw new McpError(ErrorCode.InternalError, redact(/** @type {Error} */ (e).message, child.secrets));
+      const { code, data } = e instanceof McpError ? e : { code: ErrorCode.InternalError, data: undefined };
+      const message = redact(/** @type {Error} */ (e).message.replace(/^MCP error -?\d+: /, ''), child.secrets);
+      if (!unsendable({ message, data })) throw new McpError(code, message, data);
+      throw new McpError(code, `${slot.name} sent an error that is too long to pass on`, unsendable({ data }) ? undefined : data);
     } finally {
       slot.inFlight--;
     }
+    if (unsendable(result)) throw new McpError(ErrorCode.InternalError, `${slot.name} sent an answer that is too long or too deeply nested to pass on`);
     return result;
   }
 
