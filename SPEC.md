@@ -259,11 +259,15 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
   incoming request's `AbortSignal`.
 - In-flight count per server: incremented before the forward, decremented in `finally`.
 - **Errors**: a child JSON-RPC error is re-thrown with the same `code` and `data`, and with a
-  redacted message. An answer or error that is longer than 9 MiB as the client would get it (after
-  redaction, in bytes), or nested too deeply to be written, fails that call alone: with
-  `<server> sent an answer that is too long or too deeply nested to pass on` (-32603), or with the
-  error's own `code`, `<server> sent an error that is too long to pass on`, and its `data` if that
-  fits. If the child exits mid-call, the error is `"<server> exited during the call"`.
+  redacted message. If the child exits mid-call, the error is `"<server> exited during the call"`.
+- **Size**: every message to the client, the patchbay's own answers and its tool list included, may
+  be 9.5 MiB long, counted in bytes as it is sent. In place of an answer that is longer, or nested
+  too deeply to be written, the client gets the error `the answer is too long or too deeply nested
+  to pass on` (-32603). In place of such an error it gets `the error is too long or too deeply
+  nested to pass on`, with the same `code`, and with the same `data` if that fits. Such a question
+  (`elicitation/create`, `roots/list`) is not sent, and its server gets an error; such a notification
+  is dropped. The log warns about a replaced answer or error, and notes a dropped notification at
+  debug level. The session and all other calls go on.
 
 ### 5.2 Cancellation and progress
 
@@ -590,9 +594,9 @@ mcp-patchbay --help | --version
 
 - Tools only.
 - No `logging` forwarding.
-- The patchbay sends the client all published tools in one answer. A client built on the SDK drops
-  its connection when that answer is longer than 10 MiB, which the limits of §7 (9 MiB for one
-  message, 8 MiB for one server's list) do not rule out: several servers together can pass it.
+- The patchbay sends the client all published tools in one answer, with the limit of §5.1 (9.5 MiB).
+  The limit of §7 for one server's list (8 MiB) does not rule out that several servers together pass
+  it. Then the client gets an error instead of the list until one of them is switched off.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.

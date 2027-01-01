@@ -460,23 +460,36 @@ test('an autostarted server that fails before the client is ready asks nothing',
   assert.equal(asked, 0);
 });
 
+/** `connected`, with the bytes of the longest message the client got since `longest` was last asked. */
+async function measured(t, servers, o) {
+  const made = await connected(t, servers, o);
+  const receive = made.clientSide.onmessage;
+  let most = 0;
+  made.clientSide.onmessage = (m, extra) => {
+    try { most = Math.max(most, Buffer.byteLength(JSON.stringify(m))); } catch { most = Infinity; }
+    receive?.(m, extra);
+  };
+  return { ...made, longest: () => { const n = most; most = 0; return n; } };
+}
+const MiB = 1024 * 1024;
+const LIMIT = 9.5 * MiB;
+const tooLong = (what) => new RegExp(`the ${what} is too long or too deeply nested to pass on$`);
+
 test('an answer or an error that is too long to pass on fails only its own call', async (t) => {
   const { McpError } = await import('@modelcontextprotocol/sdk/types.js');
-  const { pb, client, call } = await connected(t, { big: scripted({ REGION: 'Canada' }) });
+  const { pb, call, logged, longest } = await measured(t, { big: scripted({ REGION: 'Canada' }) });
   await call('enable', { name: 'big' });
   const slot = pb.slots.get('big');
   const own = slot.child.call;
-  const MiB = 1024 * 1024;
   const fails = (e) => async () => { throw e; };
-  const long = /big sent an error that is too long to pass on$/;
   // Below the limit as the server sent it, above it once the value of REGION is hidden.
   slot.child.call = fails(new McpError(-32001, 'Canada '.repeat(960000), { page: 3 }));
-  await assert.rejects(call('big__one', {}), (e) => e.code === -32001 && long.test(e.message) && e.data.page === 3);
+  await assert.rejects(call('big__one', {}), (e) => e.code === -32001 && tooLong('error').test(e.message) && e.data.page === 3);
   // Bytes count, not characters.
   slot.child.call = fails(new McpError(-32001, '\u65e5'.repeat(4 * MiB)));
-  await assert.rejects(call('big__one', {}), long);
+  await assert.rejects(call('big__one', {}), (e) => tooLong('error').test(e.message) && e.data === undefined);
   slot.child.call = fails(new McpError(-32001, 'short', { text: 'x'.repeat(10 * MiB) }));
-  await assert.rejects(call('big__one', {}), (e) => long.test(e.message) && e.data === undefined);
+  await assert.rejects(call('big__one', {}), (e) => tooLong('error').test(e.message) && e.data === undefined);
   slot.child.call = fails(new McpError(-32001, 'no Canada', { page: 4 }));
   await assert.rejects(call('big__one', {}), (e) => e.message.endsWith('no [redacted]') && e.data.page === 4);
 
@@ -484,11 +497,71 @@ test('an answer or an error that is too long to pass on fails only its own call'
   const deep = JSON.parse('['.repeat(100000) + ']'.repeat(100000));
   for (const x of [Array(500000).fill(1e20), deep]) {
     slot.child.call = async () => ({ content: [], structuredContent: { x } });
-    await assert.rejects(call('big__one', {}), (e) => e.code === -32603 && e.message.endsWith('big sent an answer that is too long or too deeply nested to pass on'));
+    await assert.rejects(call('big__one', {}), (e) => e.code === -32603 && tooLong('answer').test(e.message));
   }
+  assert.ok(logged(/warn: the answer is too long or too deeply nested to pass on/));
   slot.child.call = own;
   assert.equal(slot.inFlight, 0);
-  assert.equal((await client.callTool({ name: 'big__one', arguments: {} })).content[0].text, 'called one');
+  assert.equal((await call('big__one', {})).content[0].text, 'called one');
+  assert.ok(longest() < MiB);
+});
+
+test('the limit of a message to the client counts the whole message, in bytes', async (t) => {
+  const { pb, call, longest } = await measured(t, { big: scripted() });
+  await call('enable', { name: 'big' });
+  const { child } = pb.slots.get('big');
+  const answer = (n) => { child.call = async () => ({ content: [{ type: 'text', text: 'x'.repeat(n) }] }); return call('big__one', {}); };
+  longest();
+  await answer(0);
+  const around = longest();
+  await answer(LIMIT - around);
+  assert.equal(longest(), LIMIT);
+  await assert.rejects(answer(LIMIT - around + 1), tooLong('answer'));
+  assert.ok(longest() < MiB);
+});
+
+test('the patchbay\'s own answers keep to the limit too, and the session goes on', async (t) => {
+  const { pb, client, call, longest } = await measured(t, { big: scripted(), wide: scripted() });
+  await call('enable', { name: 'big' });
+  const slot = pb.slots.get('big');
+  // Quotes are escaped twice: 3 MiB from the server become 12 MiB on the way to the client.
+  slot.child.instructions = '"'.repeat(3 * MiB);
+  await assert.rejects(call('info', { name: 'big' }), (e) => e.code === -32603 && tooLong('answer').test(e.message));
+  slot.child.instructions = 'Use "one" first.';
+  assert.equal(parse(await call('info', { name: 'big' })).instructions, 'Use "one" first.');
+
+  // The lists of two servers that are each within their limit.
+  for (const name of ['big', 'wide']) {
+    await call('enable', { name });
+    pb.slots.get(name).published[0].tool.description = 'x'.repeat(6 * MiB);
+  }
+  await assert.rejects(client.listTools(), (e) => e.code === -32603 && tooLong('answer').test(e.message));
+  assert.equal((await call('big__one', {})).content[0].text, 'called one');
+  assert.equal((await call('disable', { name: 'wide' })).isError, undefined);
+  assert.ok((await client.listTools()).tools.some((x) => x.name === 'big__one'));
+  assert.ok(longest() <= LIMIT);
+});
+
+test('a question or progress message that is too long is not sent: the server is told, and the call goes on', async (t) => {
+  let asked = 0;
+  const { pb, client, call, logged, longest } = await measured(t, { big: scripted() }, { caps: { elicitation: { form: {} } }, onElicit: () => { asked++; return { action: 'decline' }; } });
+  await call('enable', { name: 'big' });
+  const { child } = pb.slots.get('big');
+  const question = (message) => child.o.handlers.elicit({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } }, { signal: new AbortController().signal });
+  await assert.rejects(question('x'.repeat(10 * MiB)), /^Error: elicitation\/create is too long or too deeply nested to pass on$/);
+  assert.equal(asked, 0);
+  assert.equal((await question('short')).action, 'decline');
+
+  child.call = async (params, { onprogress }) => {
+    onprogress({ progress: 1, message: 'x'.repeat(10 * MiB) });
+    onprogress({ progress: 2 });
+    return { content: [] };
+  };
+  const seen = [];
+  await client.callTool({ name: 'big__one', arguments: {} }, undefined, { onprogress: (p) => seen.push(p.progress) });
+  assert.deepEqual(seen, [2]);
+  assert.ok(logged(/progress not forwarded: notifications\/progress is too long/));
+  assert.ok(longest() < MiB);
 });
 
 test('the error of a start is cut, so that it fits in every later answer', async (t) => {

@@ -33,7 +33,7 @@ const URL_RE = /https?:\/\/[^\s'"<>]+/;
  * The longest message a child may send, in bytes. A client built on the MCP SDK drops its
  * connection to the patchbay, and with it every server, at 10 MiB; this stays below that.
  */
-export const MAX_LINE = 9 * 1024 * 1024;
+const MAX_LINE = 9 * 1024 * 1024;
 /**
  * The most tools one server may list over all its pages, and the most bytes they may take as JSON:
  * they go to the client in one message, so this too stays below its 10 MiB.

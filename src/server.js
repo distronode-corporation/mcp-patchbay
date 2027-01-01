@@ -15,7 +15,7 @@ import {
   McpError,
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { Child, MAX_LINE, NO_CAP_MS } from './children.js';
+import { Child, NO_CAP_MS } from './children.js';
 import { autostartFor } from './config.js';
 import { buildInstructions, truncate } from './instructions.js';
 import { mapTools, splitExposed } from './naming.js';
@@ -56,17 +56,36 @@ const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, nul
 const fail = (message, extra = {}) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: message, ...extra }, null, 2) }] });
 
 /**
- * Whether `value` cannot go to the client: it is too long as JSON, or nested too deeply to be
- * written. What a server sent within its limit can be longer now: a hidden value can be shorter
- * than `[redacted]`, and a number like 1e20 is written with all its digits.
- * @param {unknown} value
+ * The longest message to the client, in bytes. A client built on the MCP SDK drops the connection,
+ * and with it every server, at 10 MiB, and the start of the next message can count there too. It is
+ * more than one message from a server may hold, so that what a server may send gets through.
  */
-function unsendable(value) {
+const MAX_TO_CLIENT = 9.5 * 1024 * 1024;
+
+/** @param {unknown} message */
+function fits(message) {
   try {
-    return Buffer.byteLength(JSON.stringify(value)) > MAX_LINE;
+    return Buffer.byteLength(JSON.stringify(message)) <= MAX_TO_CLIENT;
   } catch {
-    return true;
+    return false; // nested too deeply to be written
   }
+}
+
+/**
+ * `message` if it can go to the client. In place of an answer or error that cannot, a short error for
+ * the same request. Throws for a question or notification, which its sender then learns.
+ * A server's limit is not enough: text inside an answer of our own is escaped twice, a hidden value
+ * can be shorter than `[redacted]`, and a number like 1e20 is written with all its digits.
+ * @param {any} message
+ */
+function sendable(message) {
+  if (fits(message)) return message;
+  const why = 'is too long or too deeply nested to pass on';
+  if (message.method) throw new Error(`${message.method} ${why}`);
+  const { jsonrpc, id, error } = message;
+  const short = { code: error?.code ?? ErrorCode.InternalError, message: `the ${error ? 'error' : 'answer'} ${why}` };
+  const withData = { jsonrpc, id, error: { ...short, data: error?.data } };
+  return fits(withData) ? withData : { jsonrpc, id, error: short };
 }
 
 export class Patchbay {
@@ -152,6 +171,13 @@ export class Patchbay {
 
   /** @param {import('@modelcontextprotocol/sdk/shared/transport.js').Transport} transport */
   async connect(transport) {
+    // Every message to the client passes here: answers, errors, questions and notifications.
+    const send = transport.send.bind(transport);
+    transport.send = async (message, options) => {
+      const sent = sendable(message);
+      if (sent !== message) this.log.warn(sent.error.message);
+      return send(sent, options);
+    };
     await this.server.connect(transport);
   }
 
@@ -857,12 +883,10 @@ export class Patchbay {
       // child.call rejects only with Errors (the SDK's, or the transport's write errors).
       const { code, data } = e instanceof McpError ? e : { code: ErrorCode.InternalError, data: undefined };
       const message = redact(/** @type {Error} */ (e).message.replace(/^MCP error -?\d+: /, ''), child.secrets);
-      if (!unsendable({ message, data })) throw new McpError(code, message, data);
-      throw new McpError(code, `${slot.name} sent an error that is too long to pass on`, unsendable({ data }) ? undefined : data);
+      throw new McpError(code, message, data);
     } finally {
       slot.inFlight--;
     }
-    if (unsendable(result)) throw new McpError(ErrorCode.InternalError, `${slot.name} sent an answer that is too long or too deeply nested to pass on`);
     return result;
   }
 
