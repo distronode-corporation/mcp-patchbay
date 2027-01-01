@@ -76,6 +76,31 @@ test('a child that closes its stdin: writes fail with EPIPE, reported once throu
     await assert.rejects(t.send({ jsonrpc: '2.0', method: 'ping', id: 1 }), (e) => /** @type {any} */ (e).code === 'EPIPE');
     await until(() => errors.length > 0);
     assert.deepEqual(errors, ['stdin: EPIPE']);
+    // The child stays alive. The wait for its exit is over, so the next write fails at once.
+    const next = t.send({ jsonrpc: '2.0', method: 'ping', id: 2 }).catch((e) => e.message);
+    assert.equal(await Promise.race([next, new Promise((r) => setTimeout(r, 500, 'it waited again'))]), 'child is not running');
+  } finally {
+    await t.close();
+  }
+});
+
+test('a write that fails because the child is ending is reported once its exit and its last stderr line are there', { skip: POSIX_ONLY }, async () => {
+  // It ends only when the test says so, after the write has failed.
+  const t = nodeTransport('require("fs").closeSync(0); process.on("SIGUSR2", () => { process.stderr.write("bye\\n"); process.exit(3); }); process.stderr.write("closed\\n"); setInterval(() => {}, 1e5)');
+  const errors = [];
+  t.onerror = (e) => errors.push(e.message);
+  await t.start();
+  try {
+    await until(() => t.stderr.lines(5).includes('closed'));
+    /** What was known when a write was reported as failed. */
+    const failed = () => t.send({ jsonrpc: '2.0', method: 'ping', id: 1 }).then(() => assert.fail('it should fail'), (e) => [e.message, t.exitInfo?.code, t.stderr.lines(1)[0]]);
+    const first = failed();
+    await until(() => errors.length > 0);
+    assert.equal(t.exited, false, 'the write fails first, the exit comes later');
+    const second = failed(); // the pipe is known to be closed now
+    process.kill(/** @type {number} */ (t.pid), 'SIGUSR2');
+    assert.deepEqual(await first, ['write EPIPE', 3, 'bye']);
+    assert.deepEqual(await second, ['child is not running', 3, 'bye']);
   } finally {
     await t.close();
   }

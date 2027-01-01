@@ -581,6 +581,29 @@ test('a call whose write fails because the child stopped reading is an internal 
   await assert.rejects(call('deaf__one', {}), /EPIPE/);
 });
 
+test('a server that crashes just before it is written to is reported as crashed, at its start and during a call', { skip: POSIX_ONLY }, async (t) => {
+  // It stops reading, which fails the write, and ends a moment later.
+  const ending = 'require("fs").closeSync(0); process.stderr.write("closed\\n"); setTimeout(() => { throw new TypeError("the example setting is missing"); }, 300);';
+  const crash = { policy: 'allow', command: process.execPath, args: ['-e', ending] };
+  const { pb, call } = await connected(t, { crash, later: scripted({ SCRIPTED_DEAF_MS: '100' }) });
+  const slot = pb.slots.get('crash');
+  const start = pb.startSlot(slot);
+  const { transport } = slot.child;
+  const send = transport.send.bind(transport);
+  transport.send = async (m) => {
+    await until(() => transport.stderr.lines(5).includes('closed'));
+    return send(m);
+  };
+  assert.deepEqual(await start, { ok: false, error: 'exited with code 1; last stderr: TypeError: the example setting is missing' });
+
+  await call('enable', { name: 'later' });
+  const { child } = pb.slots.get('later');
+  await until(() => child.stderrTail(5).includes('deaf'));
+  const calling = call('later__one', {});
+  setTimeout(() => process.kill(child.pid, 'SIGKILL'), 300);
+  await assert.rejects(calling, /later exited during the call$/);
+});
+
 test('shutdownSync signals every child that is on and names its pidfile only when pidfiles are on', { skip: POSIX_ONLY }, async (t) => {
   const dir = tmpdir();
   const pidFiles = new PidFiles(path.join(dir, 'pids'), createLogger({ write: () => {} }));
