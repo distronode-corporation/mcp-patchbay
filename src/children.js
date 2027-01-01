@@ -54,6 +54,8 @@ const RESULT_FIRST = new RegExp(`^\\s*\\{\\s*(?:${VERSION_KEY}\\s*,\\s*)?"(?:res
 /** The last brace closes the message, so a plain number before it (or before jsonrpc) is the message's own. */
 const ID_LAST = new RegExp(`,\\s*"id"\\s*:\\s*"?(\\d+)"?\\s*(?:,\\s*${VERSION_KEY}\\s*)?\\}\\s*$`);
 const KILL_GRACE_MS = 2000;
+/** The longest that a failed write waits for the child's exit. */
+const WRITE_FAILED_WAIT_MS = 1000;
 /** Largest delay setTimeout accepts; used as "no cap". */
 export const NO_CAP_MS = 2147483647;
 
@@ -338,16 +340,20 @@ export class ChildProcessTransport {
     if (raw.trim()) this.stderr.push(redact(raw, this.o.secrets).slice(0, NOISE_LINE_MAX));
   }
 
-  /** @param {any} message */
-  send(message) {
-    return new Promise((resolve, reject) => {
-      const stdin = this.proc?.stdin;
-      if (!stdin || this.exited || !stdin.writable) {
-        reject(new Error('child is not running'));
-        return;
-      }
-      stdin.write(JSON.stringify(message) + '\n', (err) => (err ? reject(err) : resolve(undefined)));
-    });
+  /**
+   * A write can fail just before the exit of a child that is ending is seen. So a failure is reported
+   * only once the child has exited and its stderr is read, or after WRITE_FAILED_WAIT_MS.
+   * @param {any} message
+   */
+  async send(message) {
+    const stdin = this.proc?.stdin;
+    if (!stdin) throw new Error('child is not running');
+    const err = this.exited || !stdin.writable
+      ? new Error('child is not running')
+      : await new Promise((r) => { stdin.write(JSON.stringify(message) + '\n', r); });
+    if (!err) return;
+    await Promise.race([this.stdioClosed, new Promise((r) => setTimeout(r, WRITE_FAILED_WAIT_MS).unref?.())]);
+    throw err;
   }
 
   /** Graceful: close stdin, SIGTERM the group, SIGKILL after a grace period. */

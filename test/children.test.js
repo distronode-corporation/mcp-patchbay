@@ -81,6 +81,26 @@ test('a child that closes its stdin: writes fail with EPIPE, reported once throu
   }
 });
 
+test('a write that fails because the child is ending is reported once its exit and its last stderr line are there', { skip: POSIX_ONLY }, async () => {
+  const t = nodeTransport('require("fs").closeSync(0); process.stderr.write("closed\\n"); setTimeout(() => { process.stderr.write("bye\\n"); process.exitCode = 3; }, 300)');
+  const errors = [];
+  t.onerror = (e) => errors.push(e.message);
+  await t.start();
+  try {
+    await until(() => t.stderr.lines(5).includes('closed'));
+    /** What was known when a write was reported as failed. */
+    const failed = () => t.send({ jsonrpc: '2.0', method: 'ping', id: 1 }).then(() => assert.fail('it should fail'), (e) => [e.message, t.exitInfo?.code, t.stderr.lines(1)[0]]);
+    const first = failed();
+    await until(() => errors.length > 0);
+    assert.equal(t.exited, false, 'the write fails first, the exit comes later');
+    const second = failed(); // the pipe is known to be closed now
+    assert.deepEqual(await first, ['write EPIPE', 3, 'bye']);
+    assert.deepEqual(await second, ['child is not running', 3, 'bye']);
+  } finally {
+    await t.close();
+  }
+});
+
 test('stdout: blank lines are skipped, and a line over the limit is discarded, with or without its newline', async () => {
   const code = [
     'const w = (s) => new Promise((r) => process.stdout.write(s, () => setTimeout(r, 150)));',

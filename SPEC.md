@@ -366,7 +366,9 @@ becomes `?[redacted]`).
   limit stays below 10 MiB, where a client built on the SDK (1.32.2) drops its connection.
 - stderr is split into lines, redacted and kept in a 20-line ring buffer. Raw lines go to the
   auth-line detector (§8) and are never stored.
-- stdin `EPIPE` and other write errors are logged (redacted) and not thrown.
+- stdin `EPIPE` and other write errors are logged (redacted) and not thrown. The message that could
+  not be written fails once the child has exited and its stderr is read, so that the exit is what is
+  reported, or after 1 s, with the write error.
 - A `pidfile` is written after the `spawn` event (§9).
 
 ### 7.2 Remote (`url`) children

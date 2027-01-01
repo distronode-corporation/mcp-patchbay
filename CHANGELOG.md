@@ -45,6 +45,8 @@ All notable changes to this project are documented here. The format follows
 - `doctor` stops the server it is testing when it is interrupted, for example with Ctrl-C.
 - The error of a server that crashes at startup quotes the line that names the error. For Node
   servers it was always the last line, `Node.js v24.24.0`.
+- A server that crashes just before the patchbay writes to it is reported with its exit code and its
+  error, at its start and during a call. Sometimes the message was only `could not start: EPIPE` (#89).
 - `import` lists the settings of a server that it could not copy, such as `headersHelper` and
   `oauth`. It used to leave them out without a word.
 - The config, and the Claude Code files that `import`, `rename-permissions` and `doctor` read, may
