@@ -47,18 +47,18 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "mcp-remote": "0.17.4",
+    "mcp-remote": "0.18.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "c8": "12.0.0",
     "fast-check": "4.11.0",
-    "oxlint": "1.96.0"
+    "oxlint": "1.97.0"
   },
   "overrides": {
     "test-exclude": {
-      "glob": "14.0.6",
-      "minimatch": "11.0.10"
+      "glob": "15.0.14",
+      "minimatch": "11.0.26"
     }
   }
 }
