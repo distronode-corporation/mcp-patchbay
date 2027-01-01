@@ -6,8 +6,8 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { CLI, FAKE, fake, tmpdir, writeConfig } from './helpers.js';
+import { spawn, spawnSync } from 'node:child_process';
+import { CLI, FAKE, fake, isAlive, POSIX_ONLY, tmpdir, waitFor, writeConfig } from './helpers.js';
 import { Child } from '../src/children.js';
 import { runDoctor } from '../src/doctor.js';
 
@@ -41,6 +41,22 @@ test('doctor --all also starts confirm servers but never deny ones', () => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^example-confirm: ok, 1 tools?$/m);
   assert.match(r.stdout, /^example-deny: skipped \(policy deny\)$/m);
+});
+
+test('doctor that is interrupted stops the server it was testing', { skip: POSIX_ONLY }, async (t) => {
+  const dir = tmpdir();
+  const pidFile = path.join(dir, 'pid');
+  // Never answers, and ignores SIGTERM and the end of its input.
+  const code = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1e6); require("fs").writeFileSync(process.argv[1], String(process.pid))';
+  const p = writeConfig(dir, { version: 1, servers: { 'example-silent': { policy: 'allow', command: process.execPath, args: ['-e', code, pidFile] } } });
+  const doctor = spawn(process.execPath, [CLI, 'doctor', '--config', p], { stdio: 'ignore', env: { ...process.env, XDG_RUNTIME_DIR: dir, HOME: dir } });
+  const ended = new Promise((r) => doctor.once('exit', r));
+  await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8'), 10000);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  t.after(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } });
+  doctor.kill('SIGINT');
+  assert.equal(await ended, 130);
+  await waitFor(() => !isAlive(pid), 3000);
 });
 
 test('doctor exits 78 on an invalid config', () => {

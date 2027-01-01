@@ -140,6 +140,15 @@ test('loadConfig reads and validates a file; bad JSON is a ConfigError', () => {
   assert.throws(() => loadConfig(path.join(dir, 'missing.json')), (e) => e instanceof ConfigError && /cannot read/.test(e.message));
 });
 
+test('a byte order mark at the start of the config is read over', () => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'servers.json');
+  fs.writeFileSync(file, '\uFEFF{"version":1,"servers":{}}', { mode: 0o600 });
+  assert.deepEqual(loadConfig(file).order, []);
+  fs.writeFileSync(file, '\uFEFF{"version":}');
+  assert.throws(() => loadConfig(file), /\(line 1, column 12\)/, 'the position does not count it');
+});
+
 test('group- or world-writable config is refused', { skip: POSIX_ONLY }, () => {
   const dir = tmpdir();
   const p = writeConfig(dir, good);

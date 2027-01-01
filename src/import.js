@@ -5,13 +5,13 @@
 // `mcp-patchbay import`: build servers.json from a Claude Code config. See SPEC.md §10.
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultConfigPath, jsonSyntaxMessage, validateConfig } from './config.js';
+import { defaultConfigPath, jsonSyntaxMessage, validateConfig, withoutBom } from './config.js';
 import { backup, ensureDirectory, snapshot, writeAtomic } from './fsutil.js';
 import { isValidSegment } from './naming.js';
 
 /**
  * @typedef {{name: string, reason: string}} Skip
- * @typedef {{name: string, policy: string, kind: string}} Imported
+ * @typedef {{name: string, policy: string, kind: string, dropped: string[]}} Imported
  */
 
 /** @param {string} name */
@@ -27,6 +27,9 @@ function isSelf(def) {
   const parts = [def?.command, ...(Array.isArray(def?.args) ? def.args : [])].filter((x) => typeof x === 'string');
   return parts.some((p) => /mcp-patchbay/.test(p));
 }
+
+/** What convert copies from a definition, by kind. */
+const COPIED = { url: ['type', 'url', 'headers'], stdio: ['type', 'command', 'args', 'env', 'cwd'] };
 
 /**
  * Converts one Claude Code server definition. Returns the entry or a reason to skip.
@@ -63,7 +66,7 @@ function convert(name, def) {
  * @param {{from: string, project?: string, out: string}} o
  */
 export function importClaudeConfig(o) {
-  const text = fs.readFileSync(o.from, 'utf8');
+  const text = withoutBom(fs.readFileSync(o.from, 'utf8'));
   let raw;
   try {
     raw = JSON.parse(text);
@@ -105,7 +108,8 @@ export function importClaudeConfig(o) {
       continue;
     }
     servers[name] = ordered;
-    imported.push({ name, policy, kind: /** @type {string} */ (kind) });
+    const dropped = Object.keys(def).filter((k) => !COPIED[entry.url ? 'url' : 'stdio'].includes(k));
+    imported.push({ name, policy, kind: /** @type {string} */ (kind), dropped });
   }
   /** @type {any} */
   // Claude Code shows its own permission prompt for every tool call, so confirm goes through it
@@ -165,6 +169,11 @@ export async function runImport(argv) {
   const lines = [];
   lines.push(`Imported ${result.imported.length} server(s):`);
   for (const i of result.imported) lines.push(`  ${i.name} (${i.kind}, policy ${i.policy})`);
+  const partly = result.imported.filter((i) => i.dropped.length);
+  if (partly.length) {
+    lines.push('Not copied, because the patchbay has no such setting:');
+    for (const i of partly) lines.push(`  ${i.name}: ${i.dropped.join(', ')}`);
+  }
   if (result.skipped.length) {
     lines.push(`Skipped ${result.skipped.length}:`);
     for (const s of result.skipped) lines.push(`  ${s.name}: ${s.reason}`);

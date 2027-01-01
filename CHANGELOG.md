@@ -11,8 +11,9 @@ All notable changes to this project are documented here. The format follows
 - On Windows, the clean-up of servers left over from an earlier run uses only records in a folder
   that is private to the current user. The patchbay makes its own folder private at startup, and
   discards what was in it if it was not. If that is not possible it keeps no records, stops
-  nothing, and says so in its log. A record now also holds the process's creation time, so a
-  reused process id is not mistaken for a leftover.
+  nothing, and says so in its log; a folder that could not be emptied is not used at the next
+  start either. A record now also holds the process's creation time, so a reused process id is not
+  mistaken for a leftover.
 - `import` and `rename-permissions --write` check, on macOS and Linux, that nobody else can change
   the file or replace it through one of the folders above it. If somebody can, the command stops,
   changes nothing and says how to fix it. `~/.claude` can be such a folder on systems
@@ -22,11 +23,12 @@ All notable changes to this project are documented here. The format follows
 - The `examples/write-gate` hook, on POSIX, uses its state directory only when it is a real
   directory that the current user owns and nobody else can write to, keeps it at mode 0700, and
   writes session state through a new temporary file each time. Otherwise it asks every time, and
-  the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set.
+  the question says why. The default is now `$XDG_RUNTIME_DIR/write-gate/` where that is set,
+  and on Windows `%LOCALAPPDATA%\write-gate\`.
 - A server whose tool list never ends no longer keeps `enable` waiting for up to 1,000 pages of 60
-  seconds each. The whole list gets 60 seconds, 5,000 tools and 8 Mi characters. Above that the
-  server fails to start with an error that says which, and one that is on already keeps the tools
-  it had.
+  seconds each. The whole list gets 60 seconds, 5,000 tools, 8 MiB and 128 levels of nesting. Above
+  that the server fails to start with an error that says which, and one that is on already keeps the
+  tools it had.
 - A server whose tool list goes round in a circle of pages is asked for each page once, and the log
   warns about it. The tools up to there are used, as they were for a server that repeats its last
   page.
@@ -34,7 +36,29 @@ All notable changes to this project are documented here. The format follows
   longer, and could report a server as good that then failed to start.
 - A server that announces a changed tool list every time it is asked for it is asked once a
   second. It used to be asked again at once, without end.
+- A long answer from a hosted server is read in one pass. A line of 60 MiB took about 15 seconds,
+  in which no other server was served.
+- A client that sends `initialize` a second time no longer gets every autostart server twice.
+- A session that ends while a server is being switched off no longer leaves that server's process
+  running until the next start. The same goes for a process that the server had started and that
+  outlives it.
+- `doctor` stops the server it is testing when it is interrupted, for example with Ctrl-C.
+- The error of a server that crashes at startup quotes the line that names the error. For Node
+  servers it was always the last line, `Node.js v24.24.0`.
+- `import` lists the settings of a server that it could not copy, such as `headersHelper` and
+  `oauth`. It used to leave them out without a word.
+- The config, and the Claude Code files that `import`, `rename-permissions` and `doctor` read, may
+  start with a byte order mark, which some Windows editors write. They were refused as not valid
+  JSON.
+- Messages such as `Token expired` and `Basic authentication failed` are no longer shown as
+  `Token [redacted]` and `Basic [redacted] failed`. A line with the word `authorization` now ends
+  at its first `Bearer`, `Basic` or `Token`, with `[redacted]`.
 - One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
+  Every message to the client is measured as it is sent, the patchbay's own answers and the list of
+  all tools too. An answer that is longer than 9.5 MiB, or nested too deeply to be sent, is replaced
+  by an error. Such a question from a server is refused, and such a notification is dropped. The
+  session goes on.
+- A server that exits while it starts is shown as failed, also if its tool list still arrived.
 
 ### Changed
 

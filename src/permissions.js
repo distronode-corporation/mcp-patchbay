@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { jsonSyntaxMessage } from './config.js';
+import { jsonSyntaxMessage, withoutBom } from './config.js';
 import { CLIENT_PREFIX } from './naming.js';
 
 export const ENABLE_CONFIRM_CLIENT_NAME = `${CLIENT_PREFIX}enable_confirm`;
@@ -51,7 +51,7 @@ export function scanSettings(files) {
   return files.map((file) => {
     let text;
     try {
-      text = fs.readFileSync(file, 'utf8');
+      text = withoutBom(fs.readFileSync(file, 'utf8'));
     } catch (e) {
       const code = /** @type {any} */ (e).code;
       if (code === 'ENOENT') return { file, status: 'missing', rules: [], bypass: false };

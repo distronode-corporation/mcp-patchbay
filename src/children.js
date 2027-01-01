@@ -22,7 +22,7 @@ import {
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import * as z from 'zod';
-import { killTree, pidAlive, SHUTDOWN_KILL_DELAY_MS } from './process.js';
+import { killGroupsLater, killTree } from './process.js';
 import { redact, RingBuffer, secretsFor } from './redact.js';
 import { VERSION } from './version.js';
 
@@ -34,9 +34,14 @@ const URL_RE = /https?:\/\/[^\s'"<>]+/;
  * connection to the patchbay, and with it every server, at 10 MiB; this stays below that.
  */
 const MAX_LINE = 9 * 1024 * 1024;
-/** The most tools one server may list over all its pages, and the most text they may take as JSON. */
+/**
+ * The most tools one server may list over all its pages, and the most bytes they may take as JSON:
+ * they go to the client in one message, so this too stays below its 10 MiB.
+ */
 export const MAX_TOOLS = 5000;
-export const MAX_TOOLS_TEXT = 8 * 1024 * 1024;
+export const MAX_TOOLS_BYTES = 8 * 1024 * 1024;
+/** How deep a page of the list may be nested. JSON.stringify fails on far deeper values. */
+export const MAX_TOOLS_DEPTH = 128;
 const NOISE_LINE_MAX = 500;
 /** How much of each end of a discarded line is kept, to find the request it answers. */
 const EDGE = 200;
@@ -51,6 +56,12 @@ const ID_LAST = new RegExp(`,\\s*"id"\\s*:\\s*"?(\\d+)"?\\s*(?:,\\s*${VERSION_KE
 const KILL_GRACE_MS = 2000;
 /** Largest delay setTimeout accepts; used as "no cap". */
 export const NO_CAP_MS = 2147483647;
+
+/** Whether arrays and objects in `value` are nested more than `levels` deep. */
+function deeperThan(value, levels) {
+  if (value === null || typeof value !== 'object') return false;
+  return levels === 0 || Object.values(value).some((v) => deeperThan(v, levels - 1));
+}
 
 /**
  * Loose tools/list result: we validate each tool separately (naming.mapTools) and keep the
@@ -235,9 +246,13 @@ export class ChildProcessTransport {
 
   /** @param {string} chunk */
   #onStdout(chunk) {
+    // Only the new part can hold the next newline. Searching a long line again for every chunk
+    // took seconds, in which no other server was served.
+    let from = this.oversized ? 0 : this.outBuf.length;
     this.outBuf += this.oversized ? this.#discard(this.oversized, chunk) : chunk;
     let i;
-    while ((i = this.outBuf.indexOf('\n')) !== -1) {
+    while (chunk.includes('\n') && (i = this.outBuf.indexOf('\n', from)) !== -1) {
+      from = 0;
       const line = this.outBuf.slice(0, i).replace(/\r$/, '');
       this.outBuf = this.outBuf.slice(i + 1);
       if (!line.trim()) continue;
@@ -260,8 +275,8 @@ export class ChildProcessTransport {
       }
     }
     // A character is at least one byte, so this is never too early; the exact size is only
-    // counted for a whole line.
-    if (this.outBuf.length > this.maxLine) {
+    // counted for a whole line. A carriage return at the end may belong to the line ending.
+    if (this.outBuf.length - (chunk.endsWith('\r') ? 1 : 0) > this.maxLine) {
       this.noise.push(`[discarded a line of more than ${this.maxLine} bytes]`);
       this.oversized = { head: this.outBuf.slice(0, EDGE), tail: this.outBuf.slice(-EDGE) };
       this.outBuf = '';
@@ -365,7 +380,7 @@ export class ChildProcessTransport {
 
 /**
  * One running child: process, transport and SDK Client.
- * Events: 'auth-url' (url), 'exit' ({code, signal, expected}), 'tools-changed'.
+ * Events: 'spawn', 'auth-url' (url), 'exit' ({code, signal, expected}), 'tools-changed'.
  */
 export class Child extends EventEmitter {
   /**
@@ -455,7 +470,10 @@ export class Child extends EventEmitter {
         if (watchAuth) this.#watchAuth(raw);
         log.debug(`[${entry.name}] ${raw}`, this.secrets);
       },
-      onSpawn: (pid) => this.o.pidFiles?.record(pid),
+      onSpawn: (pid) => {
+        this.o.pidFiles?.record(pid);
+        this.emit('spawn');
+      },
       onExit: (info) => {
         const pid = this.transport?.pid;
         if (pid) {
@@ -465,8 +483,8 @@ export class Child extends EventEmitter {
           // and its group is left alone. Windows has no group to address: `taskkill /PID` on
           // the exited pid could hit a process that reused it, so nothing is killed there.
           if (!IS_WINDOWS && killTree(pid, 'SIGTERM', { bare: false })) {
-            const t = setTimeout(() => { if (!pidAlive(pid)) killTree(pid, 'SIGKILL', { bare: false }); }, SHUTDOWN_KILL_DELAY_MS);
-            t.unref?.();
+            // From a process of its own, so that it happens even if the patchbay exits before.
+            killGroupsLater([{ pid, leaderExited: true }]);
           }
           this.o.pidFiles?.remove(pid);
         }
@@ -525,7 +543,7 @@ export class Child extends EventEmitter {
     const tools = [];
     const deadline = Date.now() + timeoutMs;
     const late = () => new Error(`the server's tool list did not end within ${timeoutMs / 1000} s`);
-    let text = 0;
+    let bytes = 0;
     /** @type {Set<string>} */
     const asked = new Set();
     /** @type {string | undefined} */
@@ -536,10 +554,12 @@ export class Child extends EventEmitter {
         LooseListToolsResultSchema,
         { timeout: Math.max(1, deadline - Date.now()) },
       ).catch((e) => { throw e.code === ErrorCode.RequestTimeout ? late() : e; });
-      text += JSON.stringify(r).length;
-      if (text > MAX_TOOLS_TEXT) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_TEXT} characters`);
+      if (deeperThan(r, MAX_TOOLS_DEPTH)) throw new Error(`the server's tool list is nested more than ${MAX_TOOLS_DEPTH} levels deep`);
+      bytes += Buffer.byteLength(JSON.stringify(r));
+      if (bytes > MAX_TOOLS_BYTES) throw new Error(`the server's tool list is longer than ${MAX_TOOLS_BYTES} bytes`);
       if (tools.length + r.tools.length > MAX_TOOLS) throw new Error(`the server lists more than ${MAX_TOOLS} tools`);
       tools.push(...r.tools);
+      if (Date.now() >= deadline) throw late();
       if (!r.nextCursor) return tools;
       if (asked.has(r.nextCursor)) {
         if (!this.cursorWarned) this.o.log.warn(`${this.entry.name}: its tool list names a page it already gave as the next one; the list ends there, with ${tools.length} tools`);
@@ -547,7 +567,6 @@ export class Child extends EventEmitter {
         return tools;
       }
       asked.add(r.nextCursor);
-      if (Date.now() >= deadline) throw late();
       cursor = r.nextCursor;
     }
   }
@@ -591,6 +610,16 @@ export class Child extends EventEmitter {
 
   stderrTail(n = 5) {
     return this.transport?.stderr.lines(n) ?? [];
+  }
+
+  /**
+   * The stderr line that best says why the child died: the last one that reads like
+   * `TypeError: ...`, else the last one. Node ends a crash with a stack trace and its version.
+   * @returns {string | undefined}
+   */
+  stderrReason() {
+    const lines = this.stderrTail(20);
+    return lines.findLast((l) => /^(?:Uncaught )?[\w.]*(?:Error|Exception)\b[^:]*: /.test(l)) ?? lines.at(-1);
   }
 
   noiseTail(n = 20) {

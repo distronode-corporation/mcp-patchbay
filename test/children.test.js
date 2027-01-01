@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote, MAX_TOOLS, MAX_TOOLS_TEXT } from '../src/children.js';
+import { AUTH_MARKER, Child, ChildProcessTransport, isMcpRemote, MAX_TOOLS, MAX_TOOLS_BYTES, MAX_TOOLS_DEPTH } from '../src/children.js';
 import { validateConfig } from '../src/config.js';
 import { createLogger } from '../src/log.js';
 import { POSIX_ONLY, ROOT, tmpdir } from './helpers.js';
@@ -93,6 +93,29 @@ test('stdout: blank lines are skipped, and a line over the limit is discarded, w
   await until(() => t.closed);
   const noise = t.noise.lines(5);
   assert.deepEqual(noise, ['[discarded a line of 300 bytes]', '[discarded a line of more than 100 bytes]'], 'the blank lines left nothing');
+});
+
+test('stdout: an answer of exactly the limit is read, also when its line ending comes in two pieces', async () => {
+  const answer = { jsonrpc: '2.0', id: 1, result: { text: 'ok' } };
+  const line = JSON.stringify(answer);
+  const t = nodeTransport('process.stdin.resume()', { maxLine: line.length });
+  const seen = [];
+  t.onmessage = (m) => seen.push(m.error ? 'refused' : m);
+  await t.start();
+  try {
+    const stdout = /** @type {any} */ (t.proc).stdout;
+    for (const pieces of [[`${line}\r`, '\n'], [line, '\r', '\n'], [`${line}\r\n`], [`${line}\n`]]) {
+      for (const piece of pieces) stdout.emit('data', piece);
+      assert.deepEqual(seen.splice(0), [answer], JSON.stringify(pieces));
+    }
+    // One character more is too long, whether it is a letter or a carriage return that ends nothing.
+    for (const pieces of [[`${line} \r`, '\n'], [`${line}\r`, ' \n']]) {
+      for (const piece of pieces) stdout.emit('data', piece);
+      assert.deepEqual(seen.splice(0), ['refused'], JSON.stringify(pieces));
+    }
+  } finally {
+    await t.close();
+  }
 });
 
 test('stdout: the limit counts bytes, and an answer just over it is refused when it arrives in one piece too', async () => {
@@ -210,6 +233,33 @@ test('a configured cwd that does not exist is refused before spawning', async ()
   await assert.rejects(second.start(5000), /the configured cwd does not exist or is not a directory/);
 });
 
+test('stdout: a very long line is read in one pass, whatever the number of pieces', async () => {
+  const MiB = 1024 * 1024;
+  const code = `process.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"text":"' + 'x'.repeat(${48 * MiB}) + '"}}\\n{"jsonrpc":"2.0","id":2,"result":{}}\\n')`;
+  const t = nodeTransport(code, { maxLine: 64 * MiB });
+  const seen = [];
+  t.onmessage = (m) => seen.push([m.id, m.result.text?.length]);
+  await t.start();
+  const began = Date.now();
+  await until(() => seen.length === 2, 60000);
+  // It took about 10 s when every piece searched the whole line again, and takes well under 1 s.
+  assert.ok(Date.now() - began < 5000, `took ${Date.now() - began} ms`);
+  assert.deepEqual(seen, [[1, 48 * MiB], [2, undefined]]);
+});
+
+test('stderrReason is the last line that names an error, else the last line', async () => {
+  const reason = async (...lines) => {
+    const { child } = childOf(scriptedEntry({}));
+    child.transport = /** @type {any} */ ({ stderr: { lines: () => lines } });
+    return child.stderrReason();
+  };
+  assert.equal(await reason('/path/to/x.js:1', 'throw new Error("no key")', '^', '', 'Error: no key', '    at x.js:1:7', '', 'Node.js v24.24.0'), 'Error: no key');
+  assert.equal(await reason('TypeError [ERR_X]: first', 'node:fs.Error: second', 'bye'), 'TypeError [ERR_X]: first');
+  assert.equal(await reason('Traceback (most recent call last):', '  File "x.py", line 1', 'json.decoder.JSONDecodeError: Expecting value'), 'json.decoder.JSONDecodeError: Expecting value');
+  assert.equal(await reason('starting', 'cannot open the port'), 'cannot open the port');
+  assert.equal(await reason(), undefined);
+});
+
 test('listTools follows nextCursor across pages and stops on a cursor that repeats', async (t) => {
   const { child } = childOf(scriptedEntry({ SCRIPTED_PAGES: 'a,b|c|d' }));
   t.after(() => child.close());
@@ -243,6 +293,21 @@ test('listTools ends a list that comes back to a page it had, and warns once', a
   }
 });
 
+test('listTools: the time limit also holds on the last page, and on one that names an earlier page', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  for (const last of [{}, { nextCursor: 'again' }]) {
+    for (const [took, ok] of [[29, true], [30, false]]) {
+      const { child } = childOf(scriptedEntry({}));
+      let asked = 0;
+      child.client = /** @type {any} */ ({ request: async () => { now += took; return { tools: [], ...(asked++ ? last : { nextCursor: 'again' }) }; } });
+      if (ok) assert.deepEqual(await child.listTools(60), []);
+      else await assert.rejects(child.listTools(60), { message: "the server's tool list did not end within 0.06 s" });
+      assert.equal(asked, 2);
+    }
+  }
+});
+
 test('listTools refuses a list that does not end, or is far too long', async () => {
   /** A child whose tools/list answers come from `page`, by page number. @param {(n: number) => any} page */
   const answering = (page) => {
@@ -261,9 +326,21 @@ test('listTools refuses a list that does not end, or is far too long', async () 
   assert.equal(many.asked(), 6);
   assert.equal((await answering((n) => ({ tools: tools(MAX_TOOLS / 5), ...(n < 4 ? { nextCursor: `page-${n}` } : {}) })).list(20000)).length, MAX_TOOLS);
 
-  const big = answering((n) => ({ tools: [{ name: 'a', description: 'x'.repeat(MAX_TOOLS_TEXT / 2) }], nextCursor: `page-${n}` }));
-  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 8388608 characters" });
+  const big = answering((n) => ({ tools: [{ name: 'a', description: 'x'.repeat(MAX_TOOLS_BYTES / 2) }], nextCursor: `page-${n}` }));
+  await assert.rejects(big.list(20000), { message: "the server's tool list is longer than 8388608 bytes" });
   assert.equal(big.asked(), 2);
+
+  // The client counts bytes: half as many characters of three bytes each are too much for it.
+  const wide = answering((n) => ({ tools: [{ name: 'a', description: '\u65e5'.repeat(MAX_TOOLS_BYTES / 4) }], nextCursor: `page-${n}` }));
+  await assert.rejects(wide.list(20000), { message: "the server's tool list is longer than 8388608 bytes" });
+  assert.equal(wide.asked(), 2);
+
+  // The page, its tools and the tool are three levels.
+  const nested = (levels) => answering(() => ({ tools: [{ name: 'a', x: JSON.parse('['.repeat(levels) + ']'.repeat(levels)) }] }));
+  assert.equal((await nested(MAX_TOOLS_DEPTH - 3).list(20000)).length, 1);
+  for (const levels of [MAX_TOOLS_DEPTH - 2, 7000]) {
+    await assert.rejects(nested(levels).list(20000), { message: "the server's tool list is nested more than 128 levels deep" });
+  }
 });
 
 test('listTools: a page that never comes is a list that did not end, and another error stays as it is', async (t) => {

@@ -10,6 +10,7 @@
 //                         name.
 //   FAKE_MARKER_DIR     directory for marker files (cancelled, argv.json, signed-in)
 //   FAKE_GRANDCHILD=1   spawn a long-lived grandchild in our process group at startup
+//   FAKE_GRANDCHILD_IGNORES_SIGTERM=1  the grandchild ignores SIGTERM, whatever we do
 //   FAKE_STDERR         text written to stderr at startup ("\n" separated lines)
 //   FAKE_STDERR_BULK    write this many bytes of filler lines to stderr at startup
 //   FAKE_STDERR_TAIL    text written to stderr at startup with no newline after it
@@ -78,7 +79,7 @@ if (env.FAKE_EXIT_ON_START) {
 let grandchildPid = null;
 if (env.FAKE_GRANDCHILD === '1') {
   const keep = 'setInterval(() => {}, 1e6)';
-  const script = env.FAKE_IGNORE_SIGTERM === '1' ? `process.on('SIGTERM', () => {}); ${keep}` : keep;
+  const script = env.FAKE_IGNORE_SIGTERM === '1' || env.FAKE_GRANDCHILD_IGNORES_SIGTERM === '1' ? `process.on('SIGTERM', () => {}); ${keep}` : keep;
   const gc = spawn(process.execPath, ['-e', script], { stdio: 'ignore' });
   grandchildPid = gc.pid;
 }

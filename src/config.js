@@ -426,6 +426,9 @@ export function jsonErrorPosition(text) {
   }
 }
 
+/** `text` without the byte order mark that some Windows editors put first. @param {string} text */
+export const withoutBom = (text) => (text.startsWith('\uFEFF') ? text.slice(1) : text);
+
 /**
  * "<what> is not valid JSON (line L, column C)", without quoting any of the text.
  * @param {string} what  e.g. "config /path/to/servers.json"
@@ -496,7 +499,7 @@ export function loadConfig(file) {
       for (const dir of dirs) checkDirPermissions(file, dir);
     }
     try {
-      text = fs.readFileSync(fd, 'utf8');
+      text = withoutBom(fs.readFileSync(fd, 'utf8'));
     } catch (e) {
       throw new ConfigError(`cannot read config ${file}: ${/** @type {any} */ (e).code}`);
     }

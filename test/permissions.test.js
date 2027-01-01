@@ -30,6 +30,12 @@ test('scanSettings: settings with no permissions, a null document and a non-arra
   ]);
 });
 
+test('scanSettings reads settings that start with a byte order mark', () => {
+  const file = path.join(tmpdir(), 'settings.json');
+  fs.writeFileSync(file, '\uFEFF{"permissions":{"allow":["mcp__patchbay"]}}');
+  assert.deepEqual(scanSettings([file]).map((r) => [r.status, r.rules]), [['ok', ['mcp__patchbay']]]);
+});
+
 test('scanSettings: a missing file, a directory and a syntax error are told apart, with the code', () => {
   const dir = tmpdir();
   const bad = path.join(dir, 'bad.json');

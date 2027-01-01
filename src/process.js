@@ -52,12 +52,21 @@ try {
   }
   if (-not (Test-Private $acl)) {
     if ($env:MCP_PATCHBAY_PID_DIRECTORY_HARDEN -ne '1') { throw 'no longer private' }
-    $private = [Security.AccessControl.DirectorySecurity]::new()
-    $private.SetOwner($me)
-    $private.SetAccessRuleProtection($true, $false)
-    $private.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, $full, $inherit, [Security.AccessControl.PropagationFlags]::None, $allow))
-    $dir.SetAccessControl($private)
-    foreach ($entry in $dir.GetFileSystemInfos()) { $entry.Delete() }
+    # The first list also names Administrators, so it does not count as private yet: when something in
+    # the directory cannot be deleted, the next start finds that and does not trust what is left.
+    foreach ($sids in @(($me.Value, 'S-1-5-32-544'), (, $me.Value))) {
+      $private = [Security.AccessControl.DirectorySecurity]::new()
+      $private.SetOwner($me)
+      $private.SetAccessRuleProtection($true, $false)
+      foreach ($sid in $sids) {
+        $private.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), $full, $inherit, [Security.AccessControl.PropagationFlags]::None, $allow))
+      }
+      $dir.SetAccessControl($private)
+      foreach ($entry in $dir.GetFileSystemInfos()) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReadOnly) { $entry.Attributes = [IO.FileAttributes]::Normal }
+        $entry.Delete()
+      }
+    }
     $dir.Refresh()
     if (-not (Test-Private $dir.GetAccessControl())) { throw 'it cannot be made private' }
   }
@@ -274,7 +283,7 @@ export function killTree(pid, signal = 'SIGTERM', o = {}) {
 export const SHUTDOWN_KILL_DELAY_MS = 500;
 
 // Runs in a detached `node -e` helper: argv[1] is the delay, argv[2] a JSON list of
-// {pid, start, file}. After the delay it SIGKILLs each group whose leader is either gone
+// {pid, start, file, leaderExited}. After the delay it SIGKILLs each group whose leader is either gone
 // (then the id is still reserved by the group's members, or unused) or still the same process
 // (same start time, Linux). Then it removes the pidfiles of leaders that are gone.
 const KILL_HELPER = `
@@ -284,6 +293,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 const items = JSON.parse(process.argv[2]);
 setTimeout(() => {
   for (const it of items) {
+    if (it.leaderExited && alive(it.pid)) continue;
     if (alive(it.pid) && it.start && stat(it.pid) !== it.start) continue;
     try { process.kill(-it.pid, 'SIGKILL'); } catch {}
   }
@@ -297,18 +307,28 @@ setTimeout(() => {
  * POSIX: starts a detached helper that SIGKILLs the given process groups after `delayMs`, so
  * children that ignore SIGTERM do not outlive the patchbay. Returns at once; the helper is
  * unref'd and survives our exit.
- * @param {Array<{pid: number, start?: string, file?: string}>} items
+ * @param {Array<{pid: number, start?: string, file?: string, leaderExited?: boolean}>} items leaderExited: the
+ *   group's leader was seen to exit, so a process with its pid is a new one and is left alone
  * @param {number} [delayMs]
  */
 export function killGroupsLater(items, delayMs = SHUTDOWN_KILL_DELAY_MS) {
   if (IS_WINDOWS || !items.length) return;
   // A failed launch is reported through 'error', or thrown from spawn (E2BIG, for a list too
-  // long for one argument). Either way the reaper of the next start is the fallback.
+  // long for one argument). Either way the reaper of the next start is the fallback, except for a
+  // group whose leader has exited, which it does not look for: we stop that one, if we still run.
+  const failed = () => {
+    const t = setTimeout(() => {
+      for (const it of items) if (it.leaderExited && !pidAlive(it.pid)) killTree(it.pid, 'SIGKILL', { bare: false });
+    }, delayMs);
+    t.unref();
+  };
   try {
     const h = spawn(process.execPath, ['-e', KILL_HELPER, String(delayMs), JSON.stringify(items)], { detached: true, stdio: 'ignore' });
-    h.on('error', () => {});
+    h.on('error', failed);
     h.unref();
-  } catch { /* the next start reaps them */ }
+  } catch {
+    failed();
+  }
 }
 
 /** How long the reaper waits after SIGTERM before it sends SIGKILL. */
@@ -490,8 +510,10 @@ export class PidFiles {
       // The file's name says which process it is about; a record that says otherwise is not ours.
       if (rec.owner !== owner || rec.pid !== pid) continue;
       if (owner === process.pid || pidAlive(owner)) continue;
+      // The directory first: the check takes a moment on Windows, and the kill must follow the look
+      // at the process at once, or its pid can be another one's by then.
+      if (pidAlive(pid) && !this.#stillPrivate()) return killed;
       if (isLeftover(pid, rec)) {
-        if (!this.#stillPrivate()) return killed;
         killTree(pid, 'SIGTERM', { bare: false });
         killed++;
         this.log.info(`reaped leftover child pid ${pid} of dead patchbay pid ${owner}`);

@@ -38,8 +38,9 @@ permission rules. If you decline, it keeps asking.
    ```
 
 Session state is kept in `$WRITE_GATE_STATE_DIR`, or by default in `$XDG_RUNTIME_DIR/write-gate/`
-(POSIX, when that variable names a directory) or else `<tmp>/write-gate-<uid>/`, as one small file
-per session (named by a hash of the session id).
+(POSIX, when that variable names a directory) or else `<tmp>/write-gate-<uid>/`, and on Windows in
+`%LOCALAPPDATA%\write-gate\`, as one small file per session (named by a hash of the session id).
+If Windows does not set that variable, nothing counts as approved and every matching call asks.
 On POSIX systems the hook uses that directory only when it is a real directory (not a symlink)
 that you own and nobody else can write to, and sets it to mode 0700. The same goes for
 `$XDG_RUNTIME_DIR`, whose mode it does not change. With any other directory

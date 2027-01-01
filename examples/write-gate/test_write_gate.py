@@ -91,6 +91,19 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
 
 
+class WindowsStateDirTests(unittest.TestCase):
+    def test_the_default_on_windows_is_in_the_users_own_profile(self):
+        event = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "mcp__example-remote__delete_item", "tool_input": {"project": "prod-example"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"WRITE_GATE_STATE_DIR": "", "LOCALAPPDATA": tmp}), mock.patch.dict(vars(os)):
+                vars(os).pop("getuid", None)  # as on Windows
+                self.assertEqual(wg.state_dir(), os.path.join(tmp, "write-gate"))
+                os.environ["LOCALAPPDATA"] = ""
+                self.assertEqual(wg.approved("s1"), set())
+                reason = wg.decide(event, CONFIG)["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("LOCALAPPDATA names no directory", reason)
+
+
 @unittest.skipUnless(hasattr(os, "getuid"), "POSIX owners and modes")
 class StateDirTests(unittest.TestCase):
     EVENT = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "mcp__example-remote__delete_item", "tool_input": {"project": "prod-example"}}

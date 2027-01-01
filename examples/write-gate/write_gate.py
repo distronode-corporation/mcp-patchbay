@@ -116,9 +116,14 @@ def state_dir() -> str:
             # Whoever can write to it could replace our directory in it.
             _refuse_shared(runtime, os.stat(runtime))
             base = os.path.join(runtime, "write-gate")
+        elif posix:
+            base = os.path.join(tempfile.gettempdir(), f"write-gate-{os.getuid()}")
         else:
-            uid = os.getuid() if posix else os.environ.get("USERNAME", "user")
-            base = os.path.join(tempfile.gettempdir(), f"write-gate-{uid}")
+            # Nothing checks owners here, and %TEMP% can be shared; the user's own profile is not.
+            local = os.environ.get("LOCALAPPDATA", "")
+            if not os.path.isabs(local):
+                raise OSError("LOCALAPPDATA names no directory; set WRITE_GATE_STATE_DIR")
+            base = os.path.join(local, "write-gate")
     base = os.path.abspath(base)  # without a trailing slash, which lstat would follow
     os.makedirs(base, mode=0o700, exist_ok=True)
     if posix:

@@ -70,6 +70,12 @@ test("the README's pinned commands use this version", () => {
   for (const v of pins) assert.equal(v, pkg.version);
 });
 
+test("context7.json's pinned commands use this version", () => {
+  const pins = [...read('context7.json').matchAll(/mcp-patchbay@v?(\d+\.\d+\.\d+[^\s`"]*)/g)].map((m) => m[1]);
+  assert.ok(pins.length >= 1);
+  for (const v of pins) assert.equal(v, pkg.version);
+});
+
 test('glama.json names its schema and the GitHub maintainers of the Glama listing', () => {
   const glama = json('glama.json');
   assert.deepEqual(Object.keys(glama), ['$schema', 'maintainers']);

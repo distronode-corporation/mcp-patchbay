@@ -60,7 +60,8 @@ MCP client (e.g. Claude Code)  ⇄ stdio ⇄  mcp-patchbay  ⇄ stdio ⇄  child
    **[review fix]** For invalid JSON the message is only `config <file> is not valid JSON (line L,
    column C)`. The parser's own message is never shown, because Node quotes the text around the
    error (`Unexpected token 'g', ..."B_TOKEN": ghp_abc"...`), and that text may be a secret. The
-   same applies to `import --from` and to the settings file of `rename-permissions`.
+   same applies to `import --from` and to the settings file of `rename-permissions`. A byte order
+   mark at the start of any of these files is ignored; `rename-permissions --write` keeps it.
 
 ### 2.2 Schema (strict)
 
@@ -187,7 +188,7 @@ The client's `initialize` request is handled by a wrapper. It runs the SDK's own
 `_oninitialize`, so the client capabilities get recorded. It then starts the autostart set in
 parallel, waits up to **15 s** for it, and returns the result with `instructions` attached.
 Autostart children that are still starting after 15 s keep starting in the background; when they
-come up they publish their tools with `list_changed`.
+come up they publish their tools with `list_changed`. A second `initialize` starts nothing.
 
 The text has three parts:
 
@@ -259,6 +260,14 @@ client    = "mcp__patchbay__" + exposed          (if the patchbay is registered 
 - In-flight count per server: incremented before the forward, decremented in `finally`.
 - **Errors**: a child JSON-RPC error is re-thrown with the same `code` and `data`, and with a
   redacted message. If the child exits mid-call, the error is `"<server> exited during the call"`.
+- **Size**: every message to the client, the patchbay's own answers and its tool list included, may
+  be 9.5 MiB long, counted in bytes as it is sent. In place of an answer that is longer, or nested
+  too deeply to be written, the client gets the error `the answer is too long or too deeply nested
+  to pass on` (-32603). In place of such an error it gets `the error is too long or too deeply
+  nested to pass on`, with the same `code`, and with the same `data` if that fits. Such a question
+  (`elicitation/create`, `roots/list`) is not sent, and its server gets an error; such a notification
+  is dropped. The log warns about a replaced answer or error, and notes a dropped notification at
+  debug level. The session and all other calls go on.
 
 ### 5.2 Cancellation and progress
 
@@ -306,7 +315,14 @@ error messages re-thrown from children. In order:
    though mcp-remote logs `Connecting to remote server: <url>` to stderr.
 2. URL userinfo: `scheme://user:pass@` → `scheme://[redacted]@`.
 3. URL query strings: `?…` up to whitespace, a quote or `#` → `?[redacted]`.
-4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` likewise.
+4. `Bearer <x>` → `Bearer [redacted]`. `Basic <x>` and `Token <x>` likewise, except where `<x>` is a
+   word of at most 15 letters, lower case after the first (`Token expired`). A line with the word
+   `authorization` is cut instead: everything from its first `Bearer`, `Basic` or `Token`, to the
+   end of the line, becomes one `[redacted]`. Case does not matter there. The name of the scheme
+   stays where it is a word by itself and the other steps show it in the uncut line. What comes
+   before it stays if the other steps show the uncut line with the same beginning; otherwise the
+   whole line becomes `[redacted]`. If they hid a value that goes over several lines, a text with
+   such a cut becomes `[redacted]` as a whole.
 5. `key=value` and `"key": "value"` where key matches
    `token|secret|password|passwd|api[_-]?key|authorization|cookie|session`.
 6. Known prefixes: `sk-…`, `sk_live_…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`,
@@ -395,19 +411,25 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
 - stdio startup timeout: 120 s for `initialize`, then 60 s for the first `tools/list`, all its pages
   together. A configured `cwd` that does not exist fails the start with a clear message, before
   spawning.
-- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 8 Mi characters
-  as JSON; each page is also one message, with the limit of §7.1. Above a limit the list is
-  refused as a whole: the server fails to start, or on a re-list keeps the tools it had.
+- The whole tool list, over all its pages, may take 60 s and hold 5,000 tools and 8 MiB
+  as JSON, and a page may be nested 128 levels deep; each page is also one message, with the limit
+  of §7.1. Above a limit the list is refused as a whole: the server fails to start, or on a re-list
+  keeps the tools it had.
   The errors are `the server's tool list did not end within 60 s`, `the server lists more than 5000
-  tools` and `the server's tool list is longer than 8388608 characters`. If a page names as the next
-  one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
+  tools`, `the server's tool list is longer than 8388608 bytes` and `the server's tool list is
+  nested more than 128 levels deep`. If a page names as the next one a page that was asked for already (the last one, or an earlier one in a cycle), the list ends
   there: the tools up to then are used, and the log warns once per started server, with its name.
-- `lastError` is a redacted one-line message, plus the last stderr line when there is one.
+- `lastError` is a redacted one-line message, plus a stderr line when there is one: the last
+  of the kept lines that reads like `TypeError: ...`, else the last one. A start quotes at most 2,000
+  characters of the server's own error.
+- A server that is seen to exit before its tools are published is `failed`, also if its tool list
+  arrived.
 - A crash means an unexpected exit in any state other than `off`. It marks only that server
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
-  and removes its pidfile. 500 ms later it sends SIGKILL to that group, unless a process with the
+  and removes its pidfile. 500 ms later the helper process of §9 sends SIGKILL to that group, also if the patchbay has exited by then, unless a process with the
   leader's pid exists by then (that would be a new process, since ours has exited). The bare pid
-  is never signalled here. There is no automatic restart.
+  is never signalled here. If the helper cannot start, the patchbay does this itself, as long as it runs.
+  There is no automatic restart.
 - Graceful close (disable, restart): close stdin, SIGTERM the group, wait up to 2 s for exit, then
   SIGKILL the group.
 
@@ -463,9 +485,11 @@ browser itself (not after three unanswered sign-ins, or right after another one)
   warning (protection against symlinks in a shared tmp). On Windows its access list is replaced by
   one inheritable full-control entry for the current user, and no parent may be a link or let
   another user delete its subdirectories (the user, SYSTEM, Administrators and TrustedInstaller
-  may). What is in a directory that was not private before is discarded. If the directory cannot be
-  made private, pidfiles are disabled with a warning. This check waits for PowerShell, so it runs
-  only at startup: when the directory is prepared, and again before a leftover is killed.
+  may). What is in a directory that was not private before is discarded. Until that is done the
+  list also names Administrators, which does not count as private, so a directory that could not be
+  emptied is not trusted at the next start either. If the directory cannot be made private, pidfiles are disabled with a warning. This check waits for PowerShell, so it runs
+  only at startup: when the directory is prepared, and again before a recorded process that is
+  still alive is looked at.
   The file is `<ownerPid>-<childPid>.json` and
   contains `{v:2, owner, pid, cmd: sha256(command line as the OS reports it), start?, created}`.
   `start` is the process start time (Linux: field 22 of `/proc/<pid>/stat`; Windows: the creation
@@ -486,7 +510,7 @@ browser itself (not after three unanswered sign-ins, or right after another one)
   `Get-CimInstance Win32_Process` on Windows.
 - **Shutdown** on SIGINT, SIGTERM, SIGHUP (POSIX), SIGBREAK (Windows), stdin `end`/`close`, or
   `EPIPE` on stdout: synchronously, for every
-  child, `process.kill(-pid, "SIGTERM")` on POSIX, or on Windows a detached, unref'd
+  child that has not been seen to exit (also one that is being stopped), `process.kill(-pid, "SIGTERM")` on POSIX, or on Windows a detached, unref'd
   `taskkill /T /F /PID`. On POSIX it then spawns one detached, unref'd helper (`node -e`) that,
   500 ms later, sends SIGKILL to each of those groups. It skips a group whose leader pid now
   belongs to a process with a different start time (Linux). Then it removes the pidfiles of the
@@ -533,7 +557,8 @@ mcp-patchbay --help | --version
     was replaced or edited since, or created, it is left alone and the command exits 1. The output is checked by the same validator as the config.
   - It writes `confirmVia: "host"` (§3.3), because the source is a Claude Code config and
     Claude Code asks the person before every tool call it has no rule for.
-  - It prints names, policies, kinds and skips, but never env or header values.
+  - It prints names, policies, kinds, skips and the names of settings it could not copy (such as
+    `headersHelper`), but never env or header values.
 - **doctor**: validates the config (exit 78 on error).
   - It prints `confirmVia`, then reads Claude Code's `~/.claude/settings.json` and
     `settings.local.json`, plus `<dir>/.claude/settings.json` and `settings.local.json` with
@@ -547,7 +572,8 @@ mcp-patchbay --help | --version
   - `--no-start` stops here. Otherwise, for each `allow` server, or every
   non-`deny` server with `--all`, it starts the server with a 60 s budget (the auth timeout + 60 s
   for `url`), lists its tools within the 60 s of §7.3, prints `name: ok, N tools` or `name: failed: <first error, redacted>`, then stops it.
-  It exits 1 if any server failed or any warning was printed.
+  It exits 1 if any server failed or any warning was printed. On SIGINT, SIGTERM or SIGHUP it stops
+  the server it is testing, as in §9, and exits 130.
 - **rename-permissions**: for each list in `permissions.allow`, `ask` and `deny`:
   - `mcp__X__tool` adds `mcp__patchbay__<seg(X)>__tool`, and `mcp__X` adds
     `mcp__patchbay__<seg(X)>__*`. `seg` is that server's `prefix`, or `X` if it has none. The
@@ -569,10 +595,9 @@ mcp-patchbay --help | --version
 
 - Tools only.
 - No `logging` forwarding.
-- The patchbay sends the client all published tools in one answer. A client built on the SDK drops
-  its connection when that answer is longer than 10 MiB, which the limits of §7 (9 MiB for one
-  message, 8 Mi characters for one server's list) do not rule out: several servers together can
-  pass it, and so can one whose list has many characters of more than one byte.
+- The patchbay sends the client all published tools in one answer, with the limit of §5.1 (9.5 MiB).
+  The limit of §7 for one server's list (8 MiB) does not rule out that several servers together pass
+  it. Then the client gets an error instead of the list until enough of them are switched off.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.
