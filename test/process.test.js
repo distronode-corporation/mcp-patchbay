@@ -26,7 +26,7 @@ import {
   processStartTime,
   procStat,
 } from '../src/process.js';
-import { IS_WINDOWS, POSIX_ONLY, tmpdir, WINDOWS_ONLY } from './helpers.js';
+import { IS_WINDOWS, isAlive, POSIX_ONLY, tmpdir, waitFor, WINDOWS_ONLY } from './helpers.js';
 
 /** A valid pid that no system hands out. */
 const GONE = 2147483646;
@@ -342,6 +342,35 @@ test('a command line lookup that spawn refuses outright (a symlink loop for ps o
   t.after(() => { process.env.PATH = saved; });
   process.env.PATH = bin;
   assert.equal(await commandLineOfAsync(process.pid), null);
+});
+
+test('a group whose leader has exited is stopped even if the helper process cannot start', { skip: POSIX_ONLY }, async (t) => {
+  const { execPath } = process;
+  t.after(() => { process.execPath = execPath; });
+  /** A process that ignores SIGTERM, in the group of a leader that is gone, or stays. */
+  const group = async (after) => {
+    const leader = spawn('sh', ['-c', `trap '' TERM; sleep 60 >/dev/null & echo $!; ${after}`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const pid = /** @type {number} */ (leader.pid);
+    t.after(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } });
+    const exited = new Promise((r) => leader.once('exit', r));
+    const member = Number(await new Promise((r) => leader.stdout.once('data', r)));
+    if (after === 'exit') await exited;
+    assert.ok(isAlive(member));
+    return { pid, member };
+  };
+  // Too long for one argument, which spawn throws; the pids are ones no system hands out.
+  const many = Array.from({ length: 40000 }, () => ({ pid: GONE, start: '1', file: '/nonexistent/pidfile.json' }));
+  const thrown = await group('exit');
+  killGroupsLater([{ pid: thrown.pid, leaderExited: true }, ...many], 50);
+  await waitFor(() => !isAlive(thrown.member), 3000);
+
+  process.execPath = '/nonexistent/node'; // reported through 'error'
+  const reported = await group('exit');
+  // A process that has the leader's pid is a new one.
+  const reused = await group('sleep 60');
+  killGroupsLater([{ pid: reported.pid, leaderExited: true }, { pid: reused.pid, leaderExited: true }], 50);
+  await waitFor(() => !isAlive(reported.member), 3000);
+  assert.ok(isAlive(reused.member));
 });
 
 test('a kill list too long for one argument is left to the next start\'s reaper', { skip: POSIX_ONLY }, () => {

@@ -377,8 +377,8 @@ The full threat model is in [SECURITY-MODEL.md](SECURITY-MODEL.md). In short:
   9 MiB; a longer answer fails that call, and the server stays on. A server's whole tool list may
   take 60 seconds and hold 5,000 tools, 8 MiB and 128 levels of nesting; above that the server
   does not start, or keeps the tools it had. The list of all tools of all servers together may be up
-  to 9.5 MiB; above that your client gets an error instead of the list, until you switch one of
-  those servers off.
+  to 9.5 MiB; above that your client gets an error instead of the list, until you switch enough
+  of those servers off.
 - **The patchbay must be registered as `patchbay`.** The 128-character rule and
   `rename-permissions` assume the client name prefix `mcp__patchbay__`.
 - **OAuth goes through mcp-remote.**

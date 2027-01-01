@@ -428,7 +428,8 @@ off ──enable──▶ starting ──initialized+listed──▶ on ──di
   `failed` **at once** (so a `restart` right after it needs a new confirmation), drops its tools, sends `list_changed`, sends SIGTERM to the rest of its process group,
   and removes its pidfile. 500 ms later the helper process of §9 sends SIGKILL to that group, also if the patchbay has exited by then, unless a process with the
   leader's pid exists by then (that would be a new process, since ours has exited). The bare pid
-  is never signalled here. There is no automatic restart.
+  is never signalled here. If the helper cannot start, the patchbay does this itself, as long as it runs.
+  There is no automatic restart.
 - Graceful close (disable, restart): close stdin, SIGTERM the group, wait up to 2 s for exit, then
   SIGKILL the group.
 
@@ -596,7 +597,7 @@ mcp-patchbay --help | --version
 - No `logging` forwarding.
 - The patchbay sends the client all published tools in one answer, with the limit of §5.1 (9.5 MiB).
   The limit of §7 for one server's list (8 MiB) does not rule out that several servers together pass
-  it. Then the client gets an error instead of the list until one of them is switched off.
+  it. Then the client gets an error instead of the list until enough of them are switched off.
 - With `confirmVia: "elicitation"`, `confirm` servers need a client that shows form elicitation
   to the person. With `"host"`, they need a host that asks before running `enable_confirm`.
 - The 128-character rule assumes the patchbay is registered under the name `patchbay`.

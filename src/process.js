@@ -314,12 +314,21 @@ setTimeout(() => {
 export function killGroupsLater(items, delayMs = SHUTDOWN_KILL_DELAY_MS) {
   if (IS_WINDOWS || !items.length) return;
   // A failed launch is reported through 'error', or thrown from spawn (E2BIG, for a list too
-  // long for one argument). Either way the reaper of the next start is the fallback.
+  // long for one argument). Either way the reaper of the next start is the fallback, except for a
+  // group whose leader has exited, which it does not look for: we stop that one, if we still run.
+  const failed = () => {
+    const t = setTimeout(() => {
+      for (const it of items) if (it.leaderExited && !pidAlive(it.pid)) killTree(it.pid, 'SIGKILL', { bare: false });
+    }, delayMs);
+    t.unref();
+  };
   try {
     const h = spawn(process.execPath, ['-e', KILL_HELPER, String(delayMs), JSON.stringify(items)], { detached: true, stdio: 'ignore' });
-    h.on('error', () => {});
+    h.on('error', failed);
     h.unref();
-  } catch { /* the next start reaps them */ }
+  } catch {
+    failed();
+  }
 }
 
 /** How long the reaper waits after SIGTERM before it sends SIGKILL. */

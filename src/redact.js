@@ -28,7 +28,7 @@ const RULES = [
   // short word of letters alone after them is left alone. In a line with the word authorization redact
   // hides what follows in any case. The space is kept, because it can be a line end.
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
-  [/\b((?:Basic|Token)\s+)(?![A-Z]?[a-z]{1,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
+  [/\b((?:Basic|Token)\s+)(?![A-Za-z][a-z]{0,14}\.?(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]+/g, `$1${R}`],
   // "key": "value" in JSON-ish text
   [new RegExp(`("${SECRET_KEY}"\\s*:\\s*")[^"]*(")`, 'gi'), `$1${R}$2`],
   // key=value / key: value

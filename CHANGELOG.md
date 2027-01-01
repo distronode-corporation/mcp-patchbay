@@ -47,15 +47,17 @@ All notable changes to this project are documented here. The format follows
   servers it was always the last line, `Node.js v24.24.0`.
 - `import` lists the settings of a server that it could not copy, such as `headersHelper` and
   `oauth`. It used to leave them out without a word.
-- JSON files that start with a byte order mark, which some Windows editors write, are read. They
-  were refused as not valid JSON.
+- The config, and the Claude Code files that `import`, `rename-permissions` and `doctor` read, may
+  start with a byte order mark, which some Windows editors write. They were refused as not valid
+  JSON.
 - Messages such as `Token expired` and `Basic authentication failed` are no longer shown as
   `Token [redacted]` and `Basic [redacted] failed`. A line with the word `authorization` now ends
   at its first `Bearer`, `Basic` or `Token`, with `[redacted]`.
 - One answer of more than 10 MiB no longer ends the whole session in clients built on the MCP SDK.
   Every message to the client is measured as it is sent, the patchbay's own answers and the list of
-  all tools too. One that is longer than 9.5 MiB, or nested too deeply to be sent, is replaced by an
-  error, and the session goes on.
+  all tools too. An answer that is longer than 9.5 MiB, or nested too deeply to be sent, is replaced
+  by an error. Such a question from a server is refused, and such a notification is dropped. The
+  session goes on.
 - A server that exits while it starts is shown as failed, also if its tool list still arrived.
 
 ### Changed

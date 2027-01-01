@@ -31,7 +31,7 @@ test('token shapes are redacted', () => {
 });
 
 test('a sentence that starts with Token or Basic survives, a credential after them does not', () => {
-  for (const s of ['Token expired, sign in again', 'Token expired.', 'Basic authentication failed', 'Token Invalid']) assert.equal(redact(s), s);
+  for (const s of ['Token expired, sign in again', 'Token expired.', 'Basic authentication failed', 'Token Invalid', 'Basic implementations', 'Basic Implementations']) assert.equal(redact(s), s);
   const cases = {
     'Basic dXNlcjpwYXNz': 'Basic [redacted]',
     'Basic dXNlcjpwYXNzdw==': 'Basic [redacted]',
@@ -39,6 +39,8 @@ test('a sentence that starts with Token or Basic survives, a credential after th
     'Token abcdefghijklmnopqrst': 'Token [redacted]',
     'Token some-value': 'Token [redacted]',
     'Bearer expired': 'Bearer [redacted]',
+    'Basic implementationss': 'Basic [redacted]', // 16 letters
+    'Basic Implementationss': 'Basic [redacted]',
   };
   for (const [input, want] of Object.entries(cases)) assert.equal(redact(input), want, input);
 });
