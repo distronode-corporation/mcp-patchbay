@@ -368,7 +368,7 @@ becomes `?[redacted]`).
   auth-line detector (§8) and are never stored.
 - stdin `EPIPE` and other write errors are logged (redacted) and not thrown. The message that could
   not be written fails once the child has exited and its stderr is read, so that the exit is what is
-  reported, or after 1 s, with the write error.
+  reported, or 1 s after the first failed write, with the write error.
 - A `pidfile` is written after the `spawn` event (§9).
 
 ### 7.2 Remote (`url`) children

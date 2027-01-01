@@ -54,7 +54,7 @@ const RESULT_FIRST = new RegExp(`^\\s*\\{\\s*(?:${VERSION_KEY}\\s*,\\s*)?"(?:res
 /** The last brace closes the message, so a plain number before it (or before jsonrpc) is the message's own. */
 const ID_LAST = new RegExp(`,\\s*"id"\\s*:\\s*"?(\\d+)"?\\s*(?:,\\s*${VERSION_KEY}\\s*)?\\}\\s*$`);
 const KILL_GRACE_MS = 2000;
-/** The longest that a failed write waits for the child's exit. */
+/** The longest that failed writes wait for the child's exit, from the first one on. */
 const WRITE_FAILED_WAIT_MS = 1000;
 /** Largest delay setTimeout accepts; used as "no cap". */
 export const NO_CAP_MS = 2147483647;
@@ -173,6 +173,8 @@ export class ChildProcessTransport {
     /** Settles once the child's pipes have closed, so every stderr line has been read. */
     /** @type {Promise<void>} */
     this.stdioClosed = new Promise((r) => { this.resolveStdio = r; });
+    /** @type {Promise<unknown> | undefined} */
+    this.writeFailedWait = undefined;
   }
 
   async start() {
@@ -342,7 +344,8 @@ export class ChildProcessTransport {
 
   /**
    * A write can fail just before the exit of a child that is ending is seen. So a failure is reported
-   * only once the child has exited and its stderr is read, or after WRITE_FAILED_WAIT_MS.
+   * only once the child has exited and its stderr is read, or WRITE_FAILED_WAIT_MS after the first
+   * failure. All failures share that one wait: a child that stays alive would collect one per write.
    * @param {any} message
    */
   async send(message) {
@@ -352,7 +355,8 @@ export class ChildProcessTransport {
       ? new Error('child is not running')
       : await new Promise((r) => { stdin.write(JSON.stringify(message) + '\n', r); });
     if (!err) return;
-    await Promise.race([this.stdioClosed, new Promise((r) => setTimeout(r, WRITE_FAILED_WAIT_MS).unref?.())]);
+    this.writeFailedWait ??= Promise.race([this.stdioClosed, new Promise((r) => setTimeout(r, WRITE_FAILED_WAIT_MS).unref?.())]);
+    await this.writeFailedWait;
     throw err;
   }
 
